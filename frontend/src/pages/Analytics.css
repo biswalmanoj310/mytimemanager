@@ -521,12 +521,31 @@
 
 .time-dist-plan-note { font-size: 0.74rem; color: #94a3b8; margin-bottom: 4px; }
 
+.time-dist-plan-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid #1e3a8a;
+}
+
+.time-dist-plan-badge {
+  width: 16px;
+  border-radius: 4px;
+  color: #fff;
+  font-size: 0.66rem;
+  line-height: 14px;
+  text-align: center;
+}
+
 .time-dist-plan-row {
   display: grid;
-  grid-template-columns: 130px 1fr 48px;
+  grid-template-columns: 130px 1fr 40px;
   gap: 10px;
   align-items: center;
 }
+
+.time-dist-plan-row.multi { grid-template-columns: 130px 16px 1fr 40px; }
 
 .time-dist-plan-name {
   font-size: 0.8rem;

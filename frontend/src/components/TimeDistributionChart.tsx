@@ -99,6 +99,75 @@ function loadSelection(): Record<ViewType, string[]> {
   }
 }
 
+// Page state kept across refreshes
+const STATE_KEY = 'timedist:state';
+interface SavedState { period: Period; viewType: ViewType; display: Display; chartMode: ChartMode; planPeriods: Period[]; }
+const DEFAULT_STATE: SavedState = { period: 'week', viewType: 'category', display: 'time', chartMode: 'share', planPeriods: ['week'] };
+
+function loadState(): SavedState {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STATE_KEY) || 'null');
+    const s = { ...DEFAULT_STATE, ...(raw || {}) } as SavedState;
+    if (!Array.isArray(s.planPeriods) || s.planPeriods.length === 0) s.planPeriods = [s.period];
+    return s;
+  } catch {
+    return DEFAULT_STATE;
+  }
+}
+
+const PERIOD_ORDER: Period[] = ['day', 'week', 'month', 'year'];
+const PERIOD_LETTER: Record<Period, string> = { day: 'D', week: 'W', month: 'M', year: 'Y' };
+const PERIOD_COLORS: Record<Period, string> = { day: '#3b82f6', week: '#f59e0b', month: '#8b5cf6', year: '#14b8a6' };
+
+// Date range + nav label for a period (weeks start on Sunday); ref* = baseline range for comparison
+function rangeFor(period: Period, offset: number, today: string) {
+  const base = new Date(today + 'T00:00:00');
+  const fmt = formatDateForInput;
+
+  if (period === 'day') {
+    const d = new Date(base); d.setDate(d.getDate() + offset);
+    const ds = fmt(d);
+    const lbl = offset === 0 ? 'Today' : offset === -1 ? 'Yesterday'
+      : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    // Baseline: the 30 days before this day
+    const rs = new Date(d); rs.setDate(rs.getDate() - 30);
+    const re = new Date(d); re.setDate(re.getDate() - 1);
+    return { start: ds, end: ds, navLabel: lbl, refStart: fmt(rs), refEnd: fmt(re) };
+  }
+
+  if (period === 'week') {
+    const ws = getWeekStart(base); ws.setDate(ws.getDate() + offset * 7);
+    const we = new Date(ws); we.setDate(ws.getDate() + 6);
+    const cap = we > base ? base : we;
+    const lbl = offset === 0 ? 'This Week' : offset === -1 ? 'Last Week'
+      : `${ws.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${we.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
+    const rs = new Date(ws); rs.setDate(rs.getDate() - 7);
+    const re = new Date(ws); re.setDate(re.getDate() - 1);
+    return { start: fmt(ws), end: fmt(cap), navLabel: lbl, refStart: fmt(rs), refEnd: fmt(re) };
+  }
+
+  if (period === 'month') {
+    const ms = new Date(base.getFullYear(), base.getMonth() + offset, 1);
+    const me = new Date(ms.getFullYear(), ms.getMonth() + 1, 0);
+    const cap = me > base ? base : me;
+    const rs = new Date(ms.getFullYear(), ms.getMonth() - 1, 1);
+    const re = new Date(ms.getFullYear(), ms.getMonth(), 0);
+    return {
+      start: fmt(ms), end: fmt(cap),
+      navLabel: ms.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
+      refStart: fmt(rs), refEnd: fmt(re),
+    };
+  }
+
+  const yr = base.getFullYear() + offset;
+  const ye = new Date(yr, 11, 31);
+  const cap = ye > base ? base : ye;
+  return {
+    start: fmt(new Date(yr, 0, 1)), end: fmt(cap), navLabel: String(yr),
+    refStart: fmt(new Date(yr - 1, 0, 1)), refEnd: fmt(new Date(yr - 1, 11, 31)),
+  };
+}
+
 function daysInclusive(s: string, e: string) {
   const diff = new Date(e + 'T00:00:00').getTime() - new Date(s + 'T00:00:00').getTime();
   return Math.max(1, Math.round(diff / DAY_MS) + 1);
@@ -223,11 +292,14 @@ async function fetchItems(viewType: ViewType, start: string, end: string): Promi
 export default function TimeDistributionChart() {
   const today = formatDateForInput(new Date());
 
-  const [period,   setPeriod]   = useState<Period>('week');
+  const [saved] = useState(loadState);
+  const [period,   setPeriod]   = useState<Period>(saved.period);
   const [offset,   setOffset]   = useState(0);
-  const [viewType, setViewType] = useState<ViewType>('category');
-  const [display,  setDisplay]  = useState<Display>('time');
-  const [chartMode, setChartMode] = useState<ChartMode>('share');
+  const [viewType, setViewType] = useState<ViewType>(saved.viewType);
+  const [display,  setDisplay]  = useState<Display>(saved.display);
+  const [chartMode, setChartMode] = useState<ChartMode>(saved.chartMode);
+  // Plan mode allows several periods at once; the first (D→Y order) drives the table below
+  const [planPeriods, setPlanPeriods] = useState<Period[]>(saved.planPeriods);
   const [allItems, setAllItems] = useState<DistItem[]>([]);
   const [selection, setSelection] = useState<Record<ViewType, string[]>>(loadSelection);
   const [selectorOpen, setSelectorOpen] = useState(false);
@@ -236,61 +308,41 @@ export default function TimeDistributionChart() {
   const [loading,  setLoading]  = useState(true);
   const rowOrder = useCustomRowOrder(`analytics:timedist:${viewType}`);
 
-  // Reset offset when period changes
-  useEffect(() => { setOffset(0); }, [period]);
+  const isPlan = chartMode === 'plan';
+  const sortedPlanPeriods = useMemo(() => PERIOD_ORDER.filter(p => planPeriods.includes(p)), [planPeriods]);
+  // The period that drives the table, baseline and ▲/▼ deltas
+  const activePeriod: Period = isPlan ? sortedPlanPeriods[0] : period;
 
-  // Compute date range + navigation label (weeks start on Sunday via getWeekStart); ref* = baseline range for comparison
-  const { start, end, navLabel, refStart, refEnd } = useMemo(() => {
-    const base = new Date(today + 'T00:00:00');
-    const fmt = formatDateForInput;
+  useEffect(() => {
+    const s: SavedState = { period, viewType, display, chartMode, planPeriods };
+    localStorage.setItem(STATE_KEY, JSON.stringify(s));
+  }, [period, viewType, display, chartMode, planPeriods]);
 
-    if (period === 'day') {
-      const d = new Date(base); d.setDate(d.getDate() + offset);
-      const ds = fmt(d);
-      const lbl = offset === 0 ? 'Today' : offset === -1 ? 'Yesterday'
-        : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-      // Baseline: the 30 days before this day
-      const rs = new Date(d); rs.setDate(rs.getDate() - 30);
-      const re = new Date(d); re.setDate(re.getDate() - 1);
-      return { start: ds, end: ds, navLabel: lbl, refStart: fmt(rs), refEnd: fmt(re) };
-    }
+  // Reset offset when the driving period changes
+  useEffect(() => { setOffset(0); }, [activePeriod]);
 
-    if (period === 'week') {
-      const ws = getWeekStart(base); ws.setDate(ws.getDate() + offset * 7);
-      const we = new Date(ws); we.setDate(ws.getDate() + 6);
-      const cap = we > base ? base : we;
-      const lbl = offset === 0 ? 'This Week' : offset === -1 ? 'Last Week'
-        : `${ws.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${we.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
-      const rs = new Date(ws); rs.setDate(rs.getDate() - 7);
-      const re = new Date(ws); re.setDate(re.getDate() - 1);
-      return { start: fmt(ws), end: fmt(cap), navLabel: lbl, refStart: fmt(rs), refEnd: fmt(re) };
-    }
-
-    if (period === 'month') {
-      const ms = new Date(base.getFullYear(), base.getMonth() + offset, 1);
-      const me = new Date(ms.getFullYear(), ms.getMonth() + 1, 0);
-      const cap = me > base ? base : me;
-      const rs = new Date(ms.getFullYear(), ms.getMonth() - 1, 1);
-      const re = new Date(ms.getFullYear(), ms.getMonth(), 0);
-      return {
-        start: fmt(ms), end: fmt(cap),
-        navLabel: ms.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
-        refStart: fmt(rs), refEnd: fmt(re),
-      };
-    }
-
-    // year
-    const yr = base.getFullYear() + offset;
-    const ys = new Date(yr, 0, 1);
-    const ye = new Date(yr, 11, 31);
-    const cap = ye > base ? base : ye;
-    return {
-      start: fmt(ys), end: fmt(cap), navLabel: String(yr),
-      refStart: fmt(new Date(yr - 1, 0, 1)), refEnd: fmt(new Date(yr - 1, 11, 31)),
-    };
-  }, [period, offset, today]);
+  const { start, end, navLabel, refStart, refEnd } = useMemo(
+    () => rangeFor(activePeriod, offset, today), [activePeriod, offset, today]);
+  const navText = isPlan && sortedPlanPeriods.length > 1
+    ? sortedPlanPeriods.map(p => rangeFor(p, offset, today).navLabel).join(' · ')
+    : navLabel;
 
   const days = daysInclusive(start, end);
+
+  // Average minutes/day for the other plan periods (the driving one comes from allItems)
+  const [planPerDay, setPlanPerDay] = useState<Partial<Record<Period, Map<string, number>>>>({});
+  const extraKey = isPlan ? sortedPlanPeriods.slice(1).join(',') : '';
+  useEffect(() => {
+    if (!extraKey) { setPlanPerDay({}); return; }
+    let cancelled = false;
+    Promise.all(extraKey.split(',').map(async p => {
+      const r = rangeFor(p as Period, offset, today);
+      const d = daysInclusive(r.start, r.end);
+      const items = await fetchItems(viewType, r.start, r.end).catch(() => [] as DistItem[]);
+      return [p, new Map(items.map(i => [i.id, i.minutes / d]))] as const;
+    })).then(entries => { if (!cancelled) setPlanPerDay(Object.fromEntries(entries)); });
+    return () => { cancelled = true; };
+  }, [extraKey, offset, today, viewType]);
   const refDays = daysInclusive(refStart, refEnd);
 
   // Fetch the period and its baseline whenever the date range or view type changes
@@ -337,7 +389,23 @@ export default function TimeDistributionChart() {
     const util = item.allocPerDay > 0 ? (perDay / item.allocPerDay) * 100 : null;
     return { perDay, ref, delta, util, ceiling: isCeiling(item) };
   };
-  const isDay = period === 'day';
+  const isDay = activePeriod === 'day';
+  const multiPlan = isPlan && sortedPlanPeriods.length > 1;
+
+  const perDayFor = (p: Period, item: DistItem) =>
+    p === activePeriod ? item.minutes / days : (planPerDay[p]?.get(item.id) || 0);
+
+  // Plan rows: planned items with time in any selected period
+  const planRows = useMemo(
+    () => rowOrder.applyOrder(allItems.filter(i =>
+      i.allocPerDay > 0 &&
+      (selected.length === 0 || selected.includes(i.id)) &&
+      (i.minutes > 0 || sortedPlanPeriods.some(p => (planPerDay[p]?.get(i.id) || 0) > 0)))),
+    [allItems, selected, sortedPlanPeriods, planPerDay, rowOrder.applyOrder],
+  );
+
+  const togglePlanPeriod = (p: Period) => setPlanPeriods(cur =>
+    cur.includes(p) ? (cur.length > 1 ? cur.filter(x => x !== p) : cur) : [...cur, p]);
 
   const totalMins = data.reduce((s, d) => s + d.minutes, 0);
   const totalH = Math.floor(totalMins / 60);
@@ -368,15 +436,16 @@ export default function TimeDistributionChart() {
             {PERIODS.map(p => (
               <button
                 key={p.key}
-                className={`time-dist-pill${period === p.key ? ' active' : ''}`}
-                onClick={() => setPeriod(p.key)}
+                className={`time-dist-pill${(isPlan ? planPeriods.includes(p.key) : period === p.key) ? ' active' : ''}`}
+                onClick={() => isPlan ? togglePlanPeriod(p.key) : setPeriod(p.key)}
+                title={isPlan ? 'Plan view: click several periods to compare them' : undefined}
               >{p.label}</button>
             ))}
           </div>
           {/* Navigation */}
           <div className="time-dist-nav">
             <button className="time-dist-nav-btn" onClick={() => setOffset(o => o - 1)}>‹</button>
-            <span className="time-dist-nav-label">{navLabel}</span>
+            <span className="time-dist-nav-label">{navText}</span>
             <button
               className="time-dist-nav-btn"
               onClick={() => setOffset(o => Math.min(o + 1, 0))}
@@ -403,7 +472,7 @@ export default function TimeDistributionChart() {
         </div>
         <div className="time-dist-btngroup">
           <button className={`time-dist-pill${chartMode === 'share' ? ' active' : ''}`} onClick={() => setChartMode('share')} title="Where did my time go (share of total)">🍩 Share</button>
-          <button className={`time-dist-pill${chartMode === 'plan' ? ' active' : ''}`} onClick={() => setChartMode('plan')} title="How much of the planned time did I use">🎯 Plan</button>
+          <button className={`time-dist-pill${chartMode === 'plan' ? ' active' : ''}`} onClick={() => { if (!isPlan) setPlanPeriods([period]); setChartMode('plan'); }} title="How much of the planned time did I use">🎯 Plan</button>
         </div>
       </div>
 
@@ -432,22 +501,28 @@ export default function TimeDistributionChart() {
               <div className="time-dist-plan-note">
                 {isDay ? 'Today' : 'Average per day'} ÷ planned time per day. The line marks 100%.
               </div>
-              {rows.filter(r => r.allocPerDay > 0).map(item => {
-                const m = metricsOf(item);
-                const util = m.util ?? 0;
-                const st = utilStyle(util, m.ceiling);
-                return (
-                  <div key={item.id} className="time-dist-plan-row">
-                    <span className="time-dist-plan-name" title={item.name}>{item.name}</span>
-                    <div className="time-dist-plan-track">
-                      <div className="time-dist-plan-fill" style={{ width: `${Math.min(util, 150) / 150 * 100}%`, background: st.fg }} />
-                      <div className="time-dist-plan-marker" />
-                    </div>
-                    <span className="time-dist-plan-pct" style={{ color: st.fg }}>{Math.round(util)}%</span>
-                  </div>
-                );
-              })}
-              {!rows.some(r => r.allocPerDay > 0) && (
+              {planRows.map(item => (
+                <div key={item.id} className="time-dist-plan-group">
+                  {sortedPlanPeriods.map((p, idx) => {
+                    const util = (perDayFor(p, item) / item.allocPerDay) * 100;
+                    const st = utilStyle(util, isCeiling(item));
+                    return (
+                      <div key={p} className={`time-dist-plan-row${multiPlan ? ' multi' : ''}`}>
+                        <span className="time-dist-plan-name" title={item.name}>{idx === 0 ? item.name : ''}</span>
+                        {multiPlan && <span className="time-dist-plan-badge" style={{ background: PERIOD_COLORS[p] }}>{PERIOD_LETTER[p]}</span>}
+                        <div className="time-dist-plan-track">
+                          <div className="time-dist-plan-fill" style={{ width: `${Math.min(util, 150) / 150 * 100}%`, background: multiPlan ? PERIOD_COLORS[p] : st.fg }} />
+                          <div className="time-dist-plan-marker" />
+                        </div>
+                        <span className="time-dist-plan-pct" style={{ color: st.fg }}>
+                          {Math.round(util)}%
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+              {planRows.length === 0 && (
                 <div className="time-dist-empty">No planned time is set for these items.</div>
               )}
             </div>
@@ -517,7 +592,7 @@ export default function TimeDistributionChart() {
                         {m.delta >= 0 ? ' ▲' : ' ▼'}{Math.abs(Math.round(m.delta))}%
                       </span>
                     )}
-                    {period === 'year' && <span className="time-dist-sub">{fmtShort(Math.round(m.perDay * 7))}/wk</span>}
+                    {activePeriod === 'year' && <span className="time-dist-sub">{fmtShort(Math.round(m.perDay * 7))}/wk</span>}
                   </span>
                   <span className="time-dist-legend-meta">
                     {m.util !== null && st
