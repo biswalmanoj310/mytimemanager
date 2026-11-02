@@ -983,7 +983,8 @@ export default function Analytics() {
     const monthKeys = new Set<string>();
     daily.forEach(d => { const dt = new Date(d.date); monthKeys.add(`${dt.getFullYear()}-${dt.getMonth()}`); });
     const today = new Date(); today.setHours(0, 0, 0, 0);
-    return Array.from(monthKeys).sort().map(key => {
+    const byYearMonth = (a: string, b: string) => { const [ay, am] = a.split('-').map(Number); const [by, bm] = b.split('-').map(Number); return ay - by || am - bm; };
+    return Array.from(monthKeys).sort(byYearMonth).map(key => {
       const [yr, mo] = key.split('-').map(Number);
       const start = new Date(yr, mo, 1);
       const end = new Date(yr, mo + 1, 0);
@@ -4710,7 +4711,7 @@ export default function Analytics() {
 
                           const monthlyData: any[] = [];
 
-                          Array.from(monthKeys).sort().forEach(key => {
+                          Array.from(monthKeys).sort((a, b) => { const [ay, am] = a.split('-').map(Number); const [by, bm] = b.split('-').map(Number); return ay - by || am - bm; }).forEach(key => {
                             const [yr, mo] = key.split('-').map(Number);
                             const calMonthStart = new Date(yr, mo, 1);
                             const calMonthEnd = new Date(yr, mo + 1, 0); // last day of month
