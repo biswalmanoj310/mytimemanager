@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, type CSSProperties } from 'react';
 import apiClient from '../services/api';
 import {
   CompletedCharts, KpiStrip, TrendSelector, CompletedAnalytics, Dimension, TrendToggles,
@@ -256,7 +256,27 @@ function Completed() {
     grouped[dateLabel].push(task);
   });
 
-  const singlePillar = dimension === 'pillars' && selection.length === 1 ? selection[0] : '';
+  // pillar → category → count for the loaded period, shown as clickable breakdown cards
+  const pillarBreakdown = useMemo(() => {
+    const map: Record<string, Record<string, number>> = {};
+    completedTasks.forEach(t => {
+      const p = t.pillar_name || 'Other';
+      const c = t.category_name || 'Uncategorized';
+      if (!map[p]) map[p] = {};
+      map[p][c] = (map[p][c] || 0) + 1;
+    });
+    const order = Object.keys(PILLAR_COLORS);
+    return Object.entries(map).sort(([a], [b]) => {
+      const ia = order.indexOf(a), ib = order.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+  }, [completedTasks]);
+
+  const pickBreakdown = (dim: Dimension, value: string) => {
+    const same = dimension === dim && selection.length === 1 && selection[0] === value;
+    setDimension(dim);
+    setSelection(same ? [] : [value]);
+  };
 
   const setAllDatesCollapsed = (collapsed: boolean) => {
     const next: Record<string, boolean> = {};
@@ -268,7 +288,10 @@ function Completed() {
     <div className="completed-container">
       {/* ── Panel 1: title + view switch ── */}
       <div className="completed-header">
-        <h1 title="Completed, skipped (NA) and deleted tasks">✅ Completed</h1>
+        <div className="header-titles">
+          <h1 title="Completed, skipped (NA) and deleted tasks">✅ Completed</h1>
+          <p>Everything you've finished, skipped or removed — your record of progress.</p>
+        </div>
         {view === 'list' && (
           <input
             type="text"
@@ -340,6 +363,34 @@ function Completed() {
         onHistory={setHistoryDays}
       />
 
+      {view === 'list' && pillarBreakdown.length > 0 && (
+        <div className="breakdown-row">
+          {pillarBreakdown.map(([pillar, cats]) => {
+            const color = getPillarColor(pillar);
+            const total = Object.values(cats).reduce((s, n) => s + n, 0);
+            const pillarOn = dimension === 'pillars' && selection.includes(pillar);
+            return (
+              <div key={pillar} className={`breakdown-card${pillarOn ? ' active' : ''}`} style={{ '--pc': color } as CSSProperties}>
+                <button className="breakdown-title" onClick={() => pickBreakdown('pillars', pillar)}>
+                  {getPillarIcon(pillar)} {pillar} <span className="breakdown-total">{total}</span>
+                </button>
+                <div className="breakdown-cats">
+                  {Object.entries(cats).sort((a, b) => b[1] - a[1]).map(([cat, n]) => (
+                    <button
+                      key={cat}
+                      className={`breakdown-cat${dimension === 'categories' && selection.includes(cat) ? ' on' : ''}`}
+                      onClick={() => pickBreakdown('categories', cat)}
+                    >
+                      {cat} · {n}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {view === 'graphs' ? (
         <CompletedCharts
           data={analytics}
@@ -368,62 +419,56 @@ function Completed() {
                 <button className="link-btn" onClick={() => setAllDatesCollapsed(true)}>Collapse all</button>
                 <button className="link-btn" onClick={() => setAllDatesCollapsed(false)}>Expand all</button>
               </div>
-              {Object.entries(grouped).map(([dateLabel, tasks]) => {
-                const isDateCollapsed = !!collapsedDates[dateLabel];
-                const pillarCounts: Record<string, number> = {};
-                tasks.forEach(t => { const p = t.pillar_name || 'Other'; pillarCounts[p] = (pillarCounts[p] || 0) + 1; });
-                return (
-                  <div key={dateLabel} className="task-group">
-                    <div className="group-header" onClick={() => setCollapsedDates(p => ({ ...p, [dateLabel]: !p[dateLabel] }))}>
-                      <span className="caret">{isDateCollapsed ? '▶' : '▼'}</span>
-                      <span className="group-title">📅 {dateLabel}</span>
-                      <span className="inline-count">{tasks.length}</span>
-                      <span className="pillar-dots">
-                        {Object.entries(pillarCounts).map(([p, n]) => (
-                          <span key={p} style={{ color: getPillarColor(p) }} title={`${p}: ${n}`}>
-                            {getPillarIcon(p)}{n}
-                          </span>
-                        ))}
-                      </span>
-                    </div>
-
-                    {!isDateCollapsed && (
-                      <table className="completed-table">
-                        <colgroup>
-                          <col />
-                          <col className="col-type" />
-                          <col className="col-cat" />
-                          <col className="col-date" />
-                          <col className="col-date" />
-                          <col className="col-taken" />
-                          <col className="col-action" />
-                        </colgroup>
-                        <thead>
-                          <tr>
-                            <th>Task</th><th>Type</th><th>Category</th>
-                            <th className="num" title="When the task was created">Started</th>
-                            <th className="num" title="Due date">End</th>
-                            <th className="num" title="Days from start to completion">Taken</th>
-                            <th />
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {singlePillar && (
-                            <tr className="pillar-row">
-                              <td colSpan={7} style={{ color: getPillarColor(singlePillar), borderLeft: `3px solid ${getPillarColor(singlePillar)}` }}>
-                                {getPillarIcon(singlePillar)} {singlePillar} <span className="inline-count muted">{tasks.length}</span>
-                              </td>
-                            </tr>
-                          )}
-                          {tasks.map(task => (
-                            <TaskRow key={`${task.source_table}-${task.id}`} task={task} onRestore={handleRestore} />
-                          ))}
-                        </tbody>
-                      </table>
-                    )}
-                  </div>
-                );
-              })}
+              <table className="completed-table">
+                <colgroup>
+                  <col />
+                  <col className="col-type" />
+                  <col className="col-cat" />
+                  <col className="col-date" />
+                  <col className="col-date" />
+                  <col className="col-taken" />
+                  <col className="col-status" />
+                  <col className="col-action" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>Task</th><th>Type</th><th>Pillar / Category</th>
+                    <th className="num" title="When the task was created">Started</th>
+                    <th className="num" title="Due date">End</th>
+                    <th className="num" title="Days from start to completion">Taken</th>
+                    <th>Status</th>
+                    <th />
+                  </tr>
+                </thead>
+                {Object.entries(grouped).map(([dateLabel, tasks]) => {
+                  const isDateCollapsed = !!collapsedDates[dateLabel];
+                  const pillarCounts: Record<string, number> = {};
+                  tasks.forEach(t => { const p = t.pillar_name || 'Other'; pillarCounts[p] = (pillarCounts[p] || 0) + 1; });
+                  return (
+                    <tbody key={dateLabel}>
+                      <tr className="completed-date-row" onClick={() => setCollapsedDates(p => ({ ...p, [dateLabel]: !p[dateLabel] }))}>
+                        <td colSpan={8}>
+                          <div className="group-header">
+                            <span className="caret">{isDateCollapsed ? '▶' : '▼'}</span>
+                            <span className="group-title">📅 {dateLabel}</span>
+                            <span className="inline-count">{tasks.length}</span>
+                            <span className="pillar-dots">
+                              {Object.entries(pillarCounts).map(([p, n]) => (
+                                <span key={p} style={{ color: getPillarColor(p) }} title={`${p}: ${n}`}>
+                                  {getPillarIcon(p)}{n}
+                                </span>
+                              ))}
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                      {!isDateCollapsed && tasks.map(task => (
+                        <TaskRow key={`${task.source_table}-${task.id}`} task={task} onRestore={handleRestore} />
+                      ))}
+                    </tbody>
+                  );
+                })}
+              </table>
             </>
           )}
         </div>
@@ -461,21 +506,28 @@ function TaskRow({ task, onRestore }: { task: CompletedTask; onRestore: (t: Comp
     .filter(Boolean).join('\n\n');
 
   return (
-    <tr className={`completed-task-row${rowCls}`} style={{ borderLeft: `3px solid ${color}` }}>
+    <tr className={`completed-task-row${rowCls}`}>
       <td className="name-cell">
-        <span className="task-name-text" title={tooltip}>
-          {isNA && <span className="na-badge" title="Marked as Not Applicable">⊘ NA</span>}
-          {isDeleted && <span className="deleted-badge" title="Task was deleted">🗑 Deleted</span>}
-          <span className="pillar-ico" title={task.pillar_name || 'Other'}>{getPillarIcon(task.pillar_name)}</span>
-          {task.name}
-        </span>
+        <span className="task-name-text" title={tooltip}>{task.name}</span>
       </td>
       <td className="type-cell">{typeBadge(task)}</td>
-      <td className="cat-cell">{task.category_name && <span className="category-badge" title={task.category_name}>{task.category_name}</span>}</td>
+      <td className="cat-cell">
+        <div className="pillar-name" style={{ color }}>
+          <span className="pillar-ico">{getPillarIcon(task.pillar_name)}</span>{task.pillar_name || 'Other'}
+        </div>
+        {task.category_name && <div className="category-badge" title={task.category_name}>{task.category_name}</div>}
+      </td>
       <td className="num date-cell">{started ? shortDate(started) : '–'}</td>
       <td className={`num date-cell${late ? ' late' : ''}`} title={late ? 'Completed after the due date' : undefined}>{due ? shortDate(due) : '–'}</td>
       <td className="num taken-cell" title={`Completed ${done.toLocaleDateString()}${time ? ` ${time}` : ''}`}>
         {taken === null ? '–' : taken === 0 ? 'Same day' : `${taken}d`}
+      </td>
+      <td className="status-cell">
+        {isDeleted
+          ? <span className="completed-status badge-deleted" title="Task was deleted">🗑️ Deleted</span>
+          : isNA
+            ? <span className="completed-status badge-na" title="Marked as Not Applicable">⊘ NA</span>
+            : <span className="completed-status badge-done">✅ Completed</span>}
       </td>
       <td className="action-cell">
         <button
