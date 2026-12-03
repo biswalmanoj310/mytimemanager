@@ -755,8 +755,8 @@ const ImportantTasks: React.FC = () => {
               </div>
               
               {isExpanded && (
-                <div className="tasks-table-container">
-                  <table className="tasks-table important-tasks-table">
+                <div className="tasks-table-container cmp-wrap">
+                  <table className="tasks-table important-tasks-table cmp-table">
                     <thead>
                       <tr>
                         <th className="col-number">#</th>
@@ -922,7 +922,7 @@ const ImportantTasks: React.FC = () => {
                       {/* Category Tasks Table */}
                       {isCatExpanded && (
                         <div style={{ backgroundColor: '#fff' }}>
-                          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+                          <table className="cmp-table" style={{ width: '100%' }}>
                             <thead>
                               <tr style={{ backgroundColor: `${pillarColor}12` }}>
                                 <th style={{ padding: '8px 12px', textAlign: 'center', color: '#666', fontWeight: '600', width: '40px', borderBottom: `2px solid ${pillarColor}30` }}>#</th>

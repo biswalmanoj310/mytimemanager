@@ -23,6 +23,7 @@ import QuickAddSubtask from '../components/QuickAddSubtask';
 import { useUserPreferencesContext } from '../contexts/UserPreferencesContext';
 import { useCustomRowOrder } from '../hooks/useCustomRowOrder';
 import RowOrderResetButton from '../components/RowOrderResetButton';
+import DeferredDateInput from '../components/DeferredDateInput';
 
 type TabType = 'now' | 'today' | 'daily' | 'weekly' | 'monthly' | 'upcoming' | 'quarterly' | 'yearly' | 'onetime' | 'misc' | 'projects' | 'habits';
 
@@ -97,61 +98,6 @@ const formatTaskValue = (task: Task, value: number): string => {
 
 // Maximum number of tasks visible in the NOW tab
 const NOW_LIMIT = 10;
-
-// Reports a date change only once the picker is dismissed (page pointer activity, blur or Enter), so month arrows don't save and re-render the row mid-navigation.
-const DeferredDateInput = ({ value, onChange, onBlur, onKeyDown, ...rest }: React.InputHTMLAttributes<HTMLInputElement>) => {
-  const [draft, setDraft] = useState(String(value ?? ''));
-  const [dirty, setDirty] = useState(false);
-  const pending = useRef<React.ChangeEvent<HTMLInputElement> | null>(null);
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
-
-  useEffect(() => {
-    if (!pending.current) setDraft(String(value ?? ''));
-  }, [value]);
-
-  const commit = useCallback(() => {
-    const ev = pending.current;
-    if (!ev) return;
-    pending.current = null;
-    setDirty(false);
-    onChangeRef.current?.(ev);
-  }, []);
-
-  useEffect(() => {
-    if (!dirty) return;
-    // The native picker popup does not send events to the page, so any page pointer event means it closed.
-    document.addEventListener('pointermove', commit);
-    document.addEventListener('pointerdown', commit);
-    return () => {
-      document.removeEventListener('pointermove', commit);
-      document.removeEventListener('pointerdown', commit);
-    };
-  }, [dirty, commit]);
-
-  useEffect(() => commit, [commit]);
-
-  return (
-    <input
-      {...rest}
-      type="date"
-      value={draft}
-      onChange={(e) => {
-        pending.current = e;
-        setDraft(e.target.value);
-        setDirty(true);
-      }}
-      onBlur={(e) => {
-        commit();
-        onBlur?.(e);
-      }}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') commit();
-        onKeyDown?.(e);
-      }}
-    />
-  );
-};
 
 // TaskNodeImpl is declared inside Tasks(); this stable wrapper stops React remounting rows on every render, which closed open date pickers.
 let renderTaskNodeImpl: (props: any) => React.ReactElement;
@@ -6393,8 +6339,8 @@ export default function Tasks() {
     { key: 'upcoming', label: 'Upcoming' },
     { key: 'quarterly', label: 'Quarterly' },
     { key: 'yearly', label: 'Yearly' },
-    { key: 'onetime', label: 'Important Tasks' },
-    { key: 'misc', label: 'Misc Tasks' },
+    { key: 'onetime', label: 'Important' },
+    { key: 'misc', label: 'Misc' },
     { key: 'projects', label: 'Projects' },
     { key: 'habits', label: '🎯 Habits' }
   ];
@@ -6696,7 +6642,6 @@ export default function Tasks() {
     return (
       <div className="tasks-page">
         <header className="tasks-header">
-          <h1 style={{ flex: 1, textAlign: 'center' }}>My Time Manager Web Application</h1>
           <QuickAddTask onSuccess={handleQuickAddSuccess} />
           <button className="btn btn-primary" onClick={() => { setSelectedTaskId(null); setIsTaskFormOpen(true); }}>
             ➕ Add Task
@@ -6913,7 +6858,6 @@ export default function Tasks() {
     return (
       <div className="tasks-page">
         <header className="tasks-header">
-          <h1 style={{ flex: 1, textAlign: 'center' }}>My Time Manager Web Application</h1>
           <QuickAddTask onSuccess={handleQuickAddSuccess} />
           <button className="btn btn-primary" onClick={() => { setSelectedTaskId(null); setIsTaskFormOpen(true); }}>
             ➕ Add Task
@@ -7182,7 +7126,6 @@ export default function Tasks() {
     return (
       <div className="tasks-page">
         <header className="tasks-header">
-          <h1 style={{ flex: 1, textAlign: 'center' }}>My Time Manager Web Application</h1>
           <QuickAddTask onSuccess={handleQuickAddSuccess} />
           <button className="btn btn-primary" onClick={() => { setSelectedTaskId(null); setIsTaskFormOpen(true); }}>
             ➕ Add Task
@@ -7228,7 +7171,6 @@ export default function Tasks() {
     return (
       <div className="tasks-page">
         <header className="tasks-header">
-          <h1 style={{ flex: 1, textAlign: 'center' }}>My Time Manager Web Application</h1>
           <QuickAddTask onSuccess={handleQuickAddSuccess} />
           <button className="btn btn-primary" onClick={() => { setSelectedTaskId(null); setIsTaskFormOpen(true); }}>
             ➕ Add Task
@@ -7396,7 +7338,6 @@ export default function Tasks() {
     return (
       <div className="tasks-page">
         <header className="tasks-header">
-          <h1 style={{ flex: 1, textAlign: 'center' }}>My Time Manager Web Application</h1>
           <QuickAddTask onSuccess={handleQuickAddSuccess} />
           <button className="btn btn-primary" onClick={() => { setSelectedTaskId(null); setIsTaskFormOpen(true); }}>
             ➕ Add Task
@@ -7672,7 +7613,6 @@ export default function Tasks() {
     return (
       <div className="tasks-page">
         <header className="tasks-header">
-          <h1 style={{ flex: 1, textAlign: 'center' }}>My Time Manager Web Application</h1>
           <QuickAddTask onSuccess={handleQuickAddSuccess} />
           <button className="btn btn-primary" onClick={() => setIsTaskFormOpen(true)}>
             ➕ Add Task
@@ -8171,7 +8111,6 @@ export default function Tasks() {
   return (
     <div className="tasks-page">
       <header className="tasks-header">
-        <h1 style={{ flex: 1, textAlign: 'center' }}>My Time Manager Web Application</h1>
         <QuickAddTask onSuccess={handleQuickAddSuccess} />
         <button className="btn btn-primary" onClick={() => setIsTaskFormOpen(true)}>
           ➕ Add Task
@@ -10933,7 +10872,7 @@ export default function Tasks() {
           </div>
           
           {/* Active Misc Tasks View */}
-          <div className="project-tasks-tree" style={{ marginTop: '8px' }}>
+          <div className="project-tasks-tree misc-compact" style={{ marginTop: '8px' }}>
             {miscTasks.filter(t => !t.is_completed).length === 0 ? (
               <div className="empty-state">
                 <p>No active misc tasks. Click "Add Task" and select "Misc Task" to get started.</p>
@@ -11265,7 +11204,7 @@ export default function Tasks() {
                   {showCompletedMiscTasks ? '▼' : '▶'} ✅ Completed Tasks ({totalCount})
                 </h3>
                 {showCompletedMiscTasks && (
-                  <div className="project-tasks-tree" style={{ 
+                  <div className="project-tasks-tree misc-compact" style={{ 
                     marginTop: '20px',
                     opacity: 0.9,
                     backgroundColor: '#f9fafb',
@@ -15641,7 +15580,13 @@ export default function Tasks() {
             </div>
           )}
 
-          {/* Task Breakdown Panel - Today Tab */}
+          {/* Task Breakdown Panel + Month filter share one row (jump links on the left, month filter on the right) */}
+          {activeTab === 'today' && (<div className="today-jump-row" style={{
+            border: `1px solid ${todaySubTab === 'due-today' ? '#2563eb' : '#dc2626'}`,
+            borderLeft: `3px solid ${todaySubTab === 'due-today' ? '#2563eb' : '#dc2626'}`,
+            borderRadius: todaySubTab === 'due-today' ? '0 16px 0 0' : '0 16px 16px 0',
+            marginBottom: todaySubTab === 'due-today' ? '12px' : '0'
+          }}>
           {activeTab === 'today' && (() => {
             // Count ALL tasks from different sections ON TODAY TAB (all priorities)
             const today0 = new Date(); today0.setHours(0, 0, 0, 0);
@@ -15703,12 +15648,6 @@ export default function Tasks() {
               <div id="today-tab-tasks" style={{
                 backgroundColor: '#ffffff',
                 padding: '8px 12px',
-                borderRadius: todaySubTab === 'due-today' ? '0 16px 0 0' : '0 16px 16px 0',
-                marginBottom: '0',
-                marginTop: '0',
-                border: `1px solid ${todaySubTab === 'due-today' ? '#2563eb' : '#dc2626'}`,
-                borderLeft: `3px solid ${todaySubTab === 'due-today' ? '#2563eb' : '#dc2626'}`,
-                borderBottom: todaySubTab === 'due-today' ? 'none' : `1px solid #dc2626`,
                 scrollMarginTop: '80px'
               }}>
                 <h4 style={{ margin: '0 0 5px 0', fontSize: '11px', fontWeight: '700', color: '#6b7280', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
@@ -16064,15 +16003,10 @@ export default function Tasks() {
             const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
             return (
-              <div style={{
+              <div className="today-month-filter" style={{
                 backgroundColor: '#f8fafc',
-                padding: '6px 12px 8px',
-                borderRadius: '0 0 16px 16px',
-                marginBottom: '12px',
-                marginTop: '0',
-                border: '1px solid #2563eb',
-                borderLeft: '3px solid #2563eb',
-                borderTop: '1px dashed #bfdbfe'
+                padding: '8px 12px',
+                borderLeft: '1px dashed #bfdbfe'
               }}>
                 <h4 style={{ margin: '0 0 5px 0', fontSize: '11px', fontWeight: '700', color: '#6b7280', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
                   Filter by Month
@@ -16188,6 +16122,7 @@ export default function Tasks() {
               </div>
             );
           })()}
+          </div>)}
 
           {/* Main tasks table - hidden for Today tab which has its own layout */}
           {activeTab !== 'today' && (
@@ -17378,15 +17313,16 @@ export default function Tasks() {
               </div>
 
               {todayTabSections.todaysOnlyTasks && (
-                <div style={{ marginTop: '12px', overflowX: 'auto' }}>
-                  <table className="tasks-table" style={{ width: '100%', borderCollapse: 'collapse', border: '2px solid #3b82f6' }}>
+                <div className="cmp-wrap" style={{ marginTop: '12px', overflowX: 'auto' }}>
+                  {/* Fixed layout: a long task name wraps inside its own row instead of stretching the shared columns */}
+                  <table className="cmp-table" style={{ width: '100%', tableLayout: 'fixed' }}>
                     <thead>
                       <tr style={{ backgroundColor: '#f8fafc', borderBottom: '3px solid #3b82f6' }}>
-                        <th style={{ padding: '12px', textAlign: 'left', fontWeight: '600', color: '#475569', borderRight: '2px solid #3b82f6' }}>Task Name</th>
-                        <th style={{ padding: '12px', textAlign: 'left', fontWeight: '600', color: '#475569', borderRight: '2px solid #3b82f6' }}>Pillar - Category</th>
-                        <th style={{ padding: '12px', textAlign: 'center', fontWeight: '600', color: '#475569', width: '120px', borderRight: '2px solid #3b82f6' }}>Time (min)</th>
-                        <th style={{ padding: '12px', textAlign: 'center', fontWeight: '600', color: '#475569', width: '150px', borderRight: '2px solid #3b82f6' }}>Due Date</th>
-                        <th style={{ padding: '12px', textAlign: 'center', fontWeight: '600', color: '#475569', width: '200px' }}>Action</th>
+                        <th style={{ padding: '6px 10px', textAlign: 'left', fontWeight: '600', color: '#475569', borderRight: '2px solid #3b82f6' }}>Task Name</th>
+                        <th style={{ padding: '6px 10px', textAlign: 'left', fontWeight: '600', color: '#475569', width: '220px', borderRight: '2px solid #3b82f6' }}>Pillar - Category</th>
+                        <th style={{ padding: '6px 10px', textAlign: 'center', fontWeight: '600', color: '#475569', width: '120px', borderRight: '2px solid #3b82f6' }}>Time (min)</th>
+                        <th style={{ padding: '6px 10px', textAlign: 'center', fontWeight: '600', color: '#475569', width: '150px', borderRight: '2px solid #3b82f6' }}>Due Date</th>
+                        <th style={{ padding: '6px 10px', textAlign: 'center', fontWeight: '600', color: '#475569', width: '230px' }}>Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -17408,23 +17344,24 @@ export default function Tasks() {
                           onMouseLeave={(e) => e.currentTarget.style.backgroundColor = baseBackgroundColor}
                         >
                           <td style={{ 
-                            padding: '12px', 
+                            padding: '4px 10px', 
                             fontSize: '14px', 
                             fontWeight: '600', 
                             color: '#1e293b', 
                             borderRight: '2px solid #3b82f6', 
                             background: 'inherit',
+                            overflowWrap: 'anywhere',
                             textDecoration: isCompleted ? 'line-through' : 'none'
                           }}>
                             {task.name}
                           </td>
-                          <td style={{ padding: '12px', fontSize: '13px', color: '#64748b', borderRight: '2px solid #3b82f6', background: 'inherit' }}>
+                          <td style={{ padding: '4px 10px', fontSize: '13px', color: '#64748b', borderRight: '2px solid #3b82f6', background: 'inherit' }}>
                             {task.pillar_name} - {task.category_name}
                           </td>
-                          <td style={{ padding: '12px', textAlign: 'center', fontSize: '13px', color: '#64748b', borderRight: '2px solid #3b82f6', background: 'inherit' }}>
+                          <td style={{ padding: '4px 10px', textAlign: 'center', fontSize: '13px', color: '#64748b', borderRight: '2px solid #3b82f6', background: 'inherit' }}>
                             {task.allocated_minutes || 0}
                           </td>
-                          <td style={{ padding: '8px', textAlign: 'center', borderRight: '2px solid #3b82f6', background: 'inherit' }}>
+                          <td style={{ padding: '3px 8px', textAlign: 'center', borderRight: '2px solid #3b82f6', background: 'inherit' }}>
                             <DeferredDateInput 
                               type="date"
                               value={task.due_date ? task.due_date.split('T')[0] : ''}
@@ -17435,7 +17372,7 @@ export default function Tasks() {
                               }}
                               style={{
                                 border: '1px solid #cbd5e1',
-                                padding: '6px 10px',
+                                padding: '2px 8px',
                                 borderRadius: '4px',
                                 cursor: 'pointer',
                                 fontSize: '13px',
@@ -17446,7 +17383,7 @@ export default function Tasks() {
                               title="Click to change due date"
                             />
                           </td>
-                          <td style={{ padding: '8px', textAlign: 'center', background: 'inherit' }}>
+                          <td style={{ padding: '3px 8px', textAlign: 'center', background: 'inherit' }}>
                             <div style={{ display: 'flex', gap: '4px', justifyContent: 'center' }}>
                               <button
                                 onClick={() => handleMoveToNow(task.id, 'task')}
@@ -17598,8 +17535,8 @@ export default function Tasks() {
               </div>
 
               {todayTabSections.projectTasksDueToday && (
-                <div style={{ marginTop: '12px', overflowX: 'auto' }}>
-                  <table className="tasks-table" style={{ width: '100%', borderCollapse: 'collapse', border: '2px solid #3b82f6' }}>
+                <div className="cmp-wrap" style={{ marginTop: '12px', overflowX: 'auto' }}>
+                  <table className="cmp-table" style={{ width: '100%' }}>
                     <thead>
                       <tr style={{ backgroundColor: '#eff6ff', borderBottom: '3px solid #3b82f6' }}>
                         <th style={{ padding: '12px', textAlign: 'left', fontWeight: '600', color: '#1e40af', borderRight: '2px solid #3b82f6' }}>Task Name</th>
@@ -17765,8 +17702,8 @@ export default function Tasks() {
               </div>
 
               {todayTabSections.goalTasksDueToday && (
-                <div style={{ marginTop: '12px', overflowX: 'auto' }}>
-                  <table className="tasks-table" style={{ width: '100%', borderCollapse: 'collapse', border: '2px solid #3b82f6' }}>
+                <div className="cmp-wrap" style={{ marginTop: '12px', overflowX: 'auto' }}>
+                  <table className="cmp-table" style={{ width: '100%' }}>
                     <thead>
                       <tr style={{ backgroundColor: '#d1fae5', borderBottom: '3px solid #3b82f6' }}>
                         <th style={{ padding: '12px 16px', textAlign: 'left', fontSize: '13px', fontWeight: '600', color: '#065f46', borderRight: '2px solid #3b82f6' }}>
@@ -17916,16 +17853,8 @@ export default function Tasks() {
               </div>
 
               {todayTabSections.miscTasksDueToday && (
-                <div style={{ marginTop: '12px', overflowX: 'auto' }}>
-                  <table style={{ 
-                    width: '100%', 
-                    borderCollapse: 'collapse',
-                    backgroundColor: '#ffffff',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
-                    borderRadius: '8px',
-                    overflow: 'hidden',
-                    border: '1px solid #e2e8f0'
-                  }}>
+                <div className="cmp-wrap" style={{ marginTop: '12px', overflowX: 'auto' }}>
+                  <table className="cmp-table" style={{ width: '100%' }}>
                     <thead>
                       <tr style={{ backgroundColor: '#f7fafc', borderBottom: '2px solid #e2e8f0' }}>
                         <th style={{ padding: '12px 16px', textAlign: 'left', fontWeight: '600', color: '#2d3748', fontSize: '13px', border: '1px solid #e2e8f0', width: '35%' }}>
@@ -17965,7 +17894,7 @@ export default function Tasks() {
                             onMouseLeave={(e) => e.currentTarget.style.backgroundColor = '#ffffff'}
                           >
                             <td style={{ padding: '12px 16px', border: '1px solid #e2e8f0' }}>
-                              <div style={{ fontSize: '14px', fontWeight: '600', color: '#2d3748' }}>
+                              <div style={{ fontSize: '14px', fontWeight: '400', color: '#2d3748' }}>
                                 {task.name}
                               </div>
                               {task.description && (
@@ -18176,15 +18105,8 @@ export default function Tasks() {
 
               {todayTabSections.importantTasksDueToday && (
                 <div style={{ marginTop: '12px' }}>
-                  <div style={{ overflowX: 'auto' }}>
-                    <table style={{ 
-                      width: '100%', 
-                      borderCollapse: 'collapse',
-                      backgroundColor: '#fff',
-                      borderRadius: '8px',
-                      overflow: 'hidden',
-                      boxShadow: '0 1px 3px rgba(0,0,0,0.1)'
-                    }}>
+                  <div className="cmp-wrap" style={{ overflowX: 'auto' }}>
+                    <table className="cmp-table" style={{ width: '100%' }}>
                       <thead>
                         <tr style={{ backgroundColor: '#f7fafc', borderBottom: '2px solid #e2e8f0' }}>
                           <th style={{ padding: '12px 16px', textAlign: 'left', fontWeight: '600', fontSize: '13px', color: '#4a5568' }}>Task Name</th>

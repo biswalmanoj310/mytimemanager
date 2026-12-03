@@ -131,6 +131,19 @@ Logged as REQ-245 through REQ-249. The core architectural guidance (REQ-246), so
 - Make Saturday a *planned* Family/Calmness day (those pillars are weekend-natural) rather than an unstructured gap.
 - Review after 4 weeks: compare weekend vs weekday pillar hours. If weekends are still the gap, the issue is the weekend plan, not the week boundary.
 
+### 2026-11-23 — Retrospection / Focus Notes Idea (REQ-289)
+
+**Trigger**: User feels motivation lags, task completion is lower than intended, wants retrospection + a "post-it++" to remind them of a weekly focus (e.g. reduce wasted screen time).
+
+**Verdict**: Good idea — it fills the missing *intention* and *reflection* layers around a tool that is already strong on *execution* tracking. Risks to design against:
+- Banner blindness: a note shown on every page all week becomes invisible → limit to ONE pinned Focus, auto-expire at period end, make it small, rotate prompts.
+- Write-only notes: a Notes page nobody revisits → tie notes to a weekly review ritual that surfaces last week's focus + this week's data.
+- Scope creep into a full note app → keep 3 types, short text, optional links, no folders/rich text.
+- Reminding ≠ changing behaviour: a focus works better as an implementation intention ("when X, I will Y") and a measurable habit/task than as a nag.
+- Tool-vs-living ratio (see 2026-07-20 analysis): build Phase 1 small, then use it for 4 weeks before adding more.
+
+**Success check (after 4 weeks)**: Did the pinned focus move the related habit/pillar numbers? Were ≥3 of 4 Sunday reviews done?
+
 ---
 
-*Last updated: 2026-10-13 | Maintained by makingmehappier agent*
+*Last updated: 2026-11-23 | Maintained by makingmehappier agent*

@@ -51,7 +51,7 @@ def _age_bucket(days: int) -> str:
 def get_upcoming_tasks(
     month: Optional[int] = Query(None, description="Month number (1-12)"),
     year: Optional[int] = Query(None, description="Year (e.g., 2026)"),
-    view: str = Query("month", description="View type: 'week', 'month', or 'all'"),
+    view: str = Query("month", description="View type: 'agenda' (everything dated, overdue included), 'overdue', 'this_week', 'this_month', 'week' (next week), 'month', or 'all'"),
     db: Session = Depends(get_db)
 ):
     """
@@ -61,12 +61,36 @@ def get_upcoming_tasks(
     """
     
     today = date.today()
-    
+
+    # Calendar weeks run Sunday to Saturday
+    this_week_start = today - timedelta(days=(today.weekday() + 1) % 7)
+    this_week_end = this_week_start + timedelta(days=6)
+    next_week_start = this_week_start + timedelta(days=7)
+    next_week_end = next_week_start + timedelta(days=6)
+    this_month_start = today.replace(day=1)
+    this_month_end = (this_month_start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+    overdue_start = date(2000, 1, 1)
+    overdue_end = today - timedelta(days=1)
+
     # Determine date range based on view type
-    if view == "week":
-        # Next 7 days
-        start_date = today + timedelta(days=1)  # Tomorrow
-        end_date = today + timedelta(days=7)
+    if view == "agenda":
+        # Every dated, open task: overdue + all future. The client buckets them into agenda sections
+        start_date = overdue_start
+        end_date = date(2099, 12, 31)
+    elif view == "overdue":
+        start_date = overdue_start
+        end_date = overdue_end
+    elif view == "this_week":
+        # Includes overdue items that fall inside this calendar week
+        start_date = this_week_start
+        end_date = this_week_end
+    elif view == "this_month":
+        start_date = this_month_start
+        end_date = this_month_end
+    elif view == "week":
+        # Next calendar week
+        start_date = next_week_start
+        end_date = next_week_end
     elif view == "all":
         # All future tasks
         start_date = today + timedelta(days=1)  # Tomorrow
@@ -100,6 +124,10 @@ def get_upcoming_tasks(
             else:
                 end_date = date(start_date.year, start_date.month + 1, 1) - timedelta(days=1)
     
+    # due_date columns are DateTime (stored as 'YYYY-MM-DD 00:00:00.000000'). Comparing against a bare
+    # date string with <= drops tasks due on the last day of the range, so use an exclusive upper bound.
+    end_exclusive = datetime.combine(end_date + timedelta(days=1), datetime.min.time())
+
     result = {
         "view": view,
         "start_date": start_date.isoformat(),
@@ -109,6 +137,7 @@ def get_upcoming_tasks(
         "important_tasks": [],
         "misc_tasks": [],
         "dream_tasks": [],
+        "tasks": [],
         "available_months": [],
         "all_tasks_count": 0,  # Will be calculated at the end
         "age_distribution": {
@@ -118,6 +147,11 @@ def get_upcoming_tasks(
         "longest_tasks": []
     }
     
+    # The agenda only lists one-off work that disappears once done: repeating tasks (weekly/monthly/
+    # quarterly/yearly) and anything linked to a dream are left out.
+    agenda = view == "agenda"
+    one_off_frequencies = ['today', 'one_time', 'misc', 'project_task']
+
     # 1. Important Tasks (from Task model)
     # Exclude: daily tasks, habits, challenges, misc tasks, and tasks monitored as daily
     # Get all task IDs that are monitored as daily tasks
@@ -128,7 +162,7 @@ def get_upcoming_tasks(
         Task.follow_up_frequency.notin_(['daily', 'habit', 'challenge', 'misc']),
         Task.due_date.isnot(None),
         Task.due_date >= start_date,
-        Task.due_date <= end_date,
+        Task.due_date < end_exclusive,
         Task.is_completed == False,
         Task.is_active == True,
         ~Task.name.like('Daily:%')  # Exclude tasks with "Daily:" prefix
@@ -138,12 +172,20 @@ def get_upcoming_tasks(
     if daily_monitored_task_ids:
         important_tasks_query = important_tasks_query.filter(~Task.id.in_(daily_monitored_task_ids))
     
-    important_tasks = important_tasks_query.all()
+    if agenda:
+        important_tasks_query = important_tasks_query.filter(
+            Task.follow_up_frequency.in_(one_off_frequencies),
+            Task.related_wish_id.is_(None)
+        )
+
+    important_tasks = [] if view == "overdue" else important_tasks_query.all()
     
     for task in important_tasks:
         age = _days_old(task.created_at)
         result["important_tasks"].append({
             "id": task.id,
+            "source": "task",
+            "kind": "important",
             "name": task.name,
             "description": task.description,
             "due_date": task.due_date.isoformat() if task.due_date else None,
@@ -164,7 +206,7 @@ def get_upcoming_tasks(
     ).filter(
         ProjectTask.due_date.isnot(None),
         ProjectTask.due_date >= start_date,
-        ProjectTask.due_date <= end_date,
+        ProjectTask.due_date < end_exclusive,
         ProjectTask.is_completed == False
     ).all()
     
@@ -173,6 +215,8 @@ def get_upcoming_tasks(
         age = _days_old(task.created_at)
         result["project_tasks"].append({
             "id": task.id,
+            "source": "project_task",
+            "kind": "project",
             "name": task.name,
             "description": task.description,
             "due_date": task.due_date.isoformat() if task.due_date else None,
@@ -195,7 +239,7 @@ def get_upcoming_tasks(
     ).filter(
         Task.due_date.isnot(None),
         Task.due_date >= start_date,
-        Task.due_date <= end_date,
+        Task.due_date < end_exclusive,
         Task.is_completed == False,
         ~Task.name.like('Daily:%')  # Exclude tasks with "Daily:" prefix
     )
@@ -204,6 +248,12 @@ def get_upcoming_tasks(
     if daily_monitored_task_ids:
         goal_task_links_query = goal_task_links_query.filter(~Task.id.in_(daily_monitored_task_ids))
     
+    if agenda:
+        goal_task_links_query = goal_task_links_query.filter(
+            Task.follow_up_frequency.in_(one_off_frequencies),
+            Task.related_wish_id.is_(None)
+        )
+
     goal_task_links = goal_task_links_query.all()
     
     for link in goal_task_links:
@@ -213,6 +263,8 @@ def get_upcoming_tasks(
         age = _days_old(task.created_at)
         result["goal_tasks"].append({
             "id": task.id,
+            "source": "task",
+            "kind": "goal",
             "name": task.name,
             "description": task.description,
             "due_date": task.due_date.isoformat() if task.due_date else None,
@@ -232,7 +284,7 @@ def get_upcoming_tasks(
     ).filter(
         MiscTaskItem.due_date.isnot(None),
         MiscTaskItem.due_date >= start_date,
-        MiscTaskItem.due_date <= end_date,
+        MiscTaskItem.due_date < end_exclusive,
         MiscTaskItem.is_completed == False
     ).all()
     
@@ -240,6 +292,8 @@ def get_upcoming_tasks(
         group = task.misc_task_group
         result["misc_tasks"].append({
             "id": task.id,
+            "source": "misc_item",
+            "kind": "misc",
             "name": task.name,
             "description": task.description,
             "due_date": task.due_date.isoformat() if task.due_date else None,
@@ -252,18 +306,23 @@ def get_upcoming_tasks(
         })
     
     # Also query tasks with follow_up_frequency='misc' from tasks table
-    misc_frequency_tasks = db.query(Task).filter(
+    misc_frequency_query = db.query(Task).filter(
         Task.due_date.isnot(None),
         Task.due_date >= start_date,
-        Task.due_date <= end_date,
+        Task.due_date < end_exclusive,
         Task.is_completed == False,
         Task.follow_up_frequency == 'misc'
-    ).all()
+    )
+    if agenda:
+        misc_frequency_query = misc_frequency_query.filter(Task.related_wish_id.is_(None))
+    misc_frequency_tasks = misc_frequency_query.all()
     
     for task in misc_frequency_tasks:
         age = _days_old(task.created_at)
         result["misc_tasks"].append({
             "id": task.id,
+            "source": "task",
+            "kind": "misc",
             "name": task.name,
             "description": task.description,
             "due_date": task.due_date.isoformat() if task.due_date else None,
@@ -280,17 +339,19 @@ def get_upcoming_tasks(
         Task.related_wish_id.isnot(None),
         Task.due_date.isnot(None),
         Task.due_date >= start_date,
-        Task.due_date <= end_date,
+        Task.due_date < end_exclusive,
         Task.is_completed == False,
         Task.is_active == True
     )
-    dream_tasks = dream_tasks_query.all()
+    dream_tasks = [] if agenda else dream_tasks_query.all()
 
     for task in dream_tasks:
         age = _days_old(task.created_at)
         wish = db.query(Wish).filter(Wish.id == task.related_wish_id).first()
         result["dream_tasks"].append({
             "id": task.id,
+            "source": "task",
+            "kind": "dream",
             "name": task.name,
             "description": task.description,
             "due_date": task.due_date.isoformat() if task.due_date else None,
@@ -303,6 +364,24 @@ def get_upcoming_tasks(
         })
         result["age_distribution"][_age_bucket(age)] += 1
     
+    if view == "agenda":
+        # One flat list, one row per underlying task. A task can match several groups (e.g. a goal task
+        # that is also "important"), so the most specific kind wins.
+        flat = []
+        seen = set()
+        for group in ("goal_tasks", "dream_tasks", "project_tasks", "misc_tasks", "important_tasks"):
+            for item in result[group]:
+                key = (item["source"], item["id"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                flat.append(item)
+        flat.sort(key=lambda t: (t["due_date"] or "", t["name"].lower()))
+        result["tasks"] = flat
+        result["age_distribution"] = {k: 0 for k in result["age_distribution"]}
+        for item in flat:
+            result["age_distribution"][_age_bucket(item.get("days_old", 0))] += 1
+
     # Compute top-5 oldest tasks across all sections (for "Longest Waiting" panel)
     all_upcoming_tasks_flat = (
         result["important_tasks"]
@@ -315,6 +394,9 @@ def get_upcoming_tasks(
         if "days_old" not in pt:
             pt["days_old"] = 0
     all_upcoming_tasks_flat += result["project_tasks"]
+
+    if view == "agenda":
+        all_upcoming_tasks_flat = result["tasks"]
 
     sorted_by_age = sorted(all_upcoming_tasks_flat, key=lambda t: t.get("days_old", 0), reverse=True)
     result["longest_tasks"] = sorted_by_age[:5]
@@ -356,22 +438,23 @@ def get_upcoming_tasks(
             months_set.add((due_date.year, due_date.month))
     
     # Define count_tasks_in_range function first
-    def count_tasks_in_range(start, end):
+    def count_tasks_in_range(start, end, include_important=True):
         count = 0
+        end = datetime.combine(end + timedelta(days=1), datetime.min.time())  # exclusive upper bound
         # Important tasks (excluding daily, habits, challenges, misc frequency, and Daily: prefix)
         count += db.query(Task).filter(
             Task.follow_up_frequency.notin_(['daily', 'habit', 'challenge', 'misc']),
             Task.due_date >= start,
-            Task.due_date <= end,
+            Task.due_date < end,
             Task.is_completed == False,
             Task.is_active == True,
             Task.due_date.isnot(None),
             ~Task.name.like('Daily:%')
-        ).count()
+        ).count() if include_important else 0
         # Project tasks
         count += db.query(ProjectTask).filter(
             ProjectTask.due_date >= start,
-            ProjectTask.due_date <= end,
+            ProjectTask.due_date < end,
             ProjectTask.is_completed == False,
             ProjectTask.due_date.isnot(None)
         ).count()
@@ -380,7 +463,7 @@ def get_upcoming_tasks(
             GoalProjectTaskLink, Task.id == GoalProjectTaskLink.task_id
         ).filter(
             Task.due_date >= start,
-            Task.due_date <= end,
+            Task.due_date < end,
             Task.is_completed == False,
             Task.due_date.isnot(None),
             ~Task.name.like('Daily:%')
@@ -388,7 +471,7 @@ def get_upcoming_tasks(
         # Misc tasks from misc_task_items
         count += db.query(MiscTaskItem).filter(
             MiscTaskItem.due_date >= start,
-            MiscTaskItem.due_date <= end,
+            MiscTaskItem.due_date < end,
             MiscTaskItem.is_completed == False,
             MiscTaskItem.due_date.isnot(None)
         ).count()
@@ -396,7 +479,7 @@ def get_upcoming_tasks(
         count += db.query(Task).filter(
             Task.follow_up_frequency == 'misc',
             Task.due_date >= start,
-            Task.due_date <= end,
+            Task.due_date < end,
             Task.is_completed == False,
             Task.due_date.isnot(None)
         ).count()
@@ -424,10 +507,6 @@ def get_upcoming_tasks(
             "count": task_count
         })
     
-    # Calculate task counts for next week and next month (used in 'all' view)
-    next_week_start = today + timedelta(days=1)
-    next_week_end = today + timedelta(days=7)
-    
     # Next month calculation
     if today.month == 12:
         next_month_start = date(today.year + 1, 1, 1)
@@ -440,6 +519,9 @@ def get_upcoming_tasks(
         else:
             next_month_end = date(today.year, today.month + 2, 1) - timedelta(days=1)
     
+    result["overdue_count"] = count_tasks_in_range(overdue_start, overdue_end, include_important=False)
+    result["this_week_count"] = count_tasks_in_range(this_week_start, this_week_end)
+    result["this_month_count"] = count_tasks_in_range(this_month_start, this_month_end)
     result["next_week_count"] = count_tasks_in_range(next_week_start, next_week_end)
     result["next_month_count"] = count_tasks_in_range(next_month_start, next_month_end)
     

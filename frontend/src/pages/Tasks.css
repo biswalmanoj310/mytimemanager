@@ -81,7 +81,7 @@
 }
 
 .tasks-page {
-  padding: 24px;
+  padding: 12px 24px 24px;
   max-width: 100%;
   margin: 0;
   min-height: 100vh;
@@ -91,17 +91,37 @@
   overflow-x: hidden;
 }
 
-.tasks-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 24px;
+/* Action strip: sits at the right end of the tab bar (Quick Add / Add Task).
+   --tasks-actions-w is the width reserved for it; it includes an empty slot on the right
+   for the planned Quick Note button (REQ-289) so adding it later won't shift the tabs again. */
+.tasks-page {
+  --tasks-actions-w: 280px;
+  position: relative;
 }
 
-.tasks-header h1 {
-  margin: 0;
-  font-size: 32px;
-  color: #2d3748;
+.tasks-header {
+  position: absolute;
+  top: 12px;
+  right: 24px;
+  z-index: 60;
+  box-sizing: border-box;
+  width: var(--tasks-actions-w);
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 0 8px;
+  background: #f7fafc;
+  border-bottom: 2px solid #cbd5e0;
+}
+
+.tasks-header .btn,
+.tasks-header .btn-quick-add {
+  padding: 6px 12px;
+  font-size: 13px;
+  border-radius: 6px;
+  white-space: nowrap;
 }
 
 .tasks-loading,
@@ -255,9 +275,12 @@
 /* Tabs - Excel-like */
 .tasks-tabs {
   display: flex;
-  gap: 4px;
+  gap: 2px;
   border-bottom: 2px solid #cbd5e0;
   margin-bottom: 0;
+  margin-right: var(--tasks-actions-w, 0px);
+  height: 44px;
+  box-sizing: border-box;
   background: #f7fafc;
   padding: 0 8px;
   flex-wrap: nowrap;
@@ -266,7 +289,9 @@
 }
 
 .tab {
-  padding: 12px 24px;
+  padding: 10px 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
   border: none;
   background: transparent;
   color: #4a5568;
@@ -835,16 +860,13 @@ td.section-header-cell.boolean-based {
 @media (max-width: 768px) {
   .tasks-page {
     padding: 16px;
+    --tasks-actions-w: 0px;
   }
 
   .tasks-header {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 16px;
-  }
-
-  .tasks-header h1 {
-    font-size: 24px;
+    position: static;
+    width: auto;
+    margin-bottom: 8px;
   }
 
   .tasks-tabs {
@@ -3895,4 +3917,152 @@ input[type="number"].hour-input {
 /* Chromium browsers - stable scrollbar space */
 .tasks-table-container {
   scrollbar-gutter: stable;
+}
+
+/* ========================================
+   Compact list tables (Today / Upcoming / Important)
+   Same look as the Projects and Habits list tables: soft grey uppercase header,
+   thin row separators, no heavy borders, tight padding, regular-weight text.
+   !important is needed because most of these tables carry legacy inline styles.
+   ======================================== */
+.cmp-wrap {
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+}
+
+.tasks-table-container.cmp-wrap {
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+}
+
+table.cmp-table {
+  width: 100%;
+  border: none !important;
+  border-collapse: collapse !important;
+  border-spacing: 0;
+  background: #fff;
+  font-size: 13px;
+  min-width: 0;
+}
+
+table.cmp-table thead,
+table.cmp-table thead tr {
+  background: #f1f5f9 !important;
+  box-shadow: none !important;
+  border-bottom: 2px solid #e2e8f0 !important;
+}
+
+table.cmp-table th {
+  position: static;
+  padding: 6px 10px !important;
+  border: none !important;
+  background: transparent !important;
+  color: #64748b !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+table.cmp-table tbody tr {
+  height: auto !important;
+}
+
+table.cmp-table td {
+  padding: 3px 10px !important;
+  border: none !important;
+  border-bottom: 1px solid #e5e7eb !important;
+  font-size: 13px !important;
+  font-weight: 400 !important;
+}
+
+table.cmp-table td strong {
+  font-weight: 500;
+}
+
+table.cmp-table td.col-date,
+table.cmp-table td.col-number,
+table.cmp-table td.col-action {
+  white-space: nowrap;
+}
+
+table.cmp-table td button {
+  padding-top: 3px !important;
+  padding-bottom: 3px !important;
+  white-space: nowrap;
+}
+
+table.cmp-table td input[type="date"],
+table.cmp-table td select {
+  padding-top: 2px !important;
+  padding-bottom: 2px !important;
+}
+
+table.cmp-table tbody tr:last-child td {
+  border-bottom: none !important;
+}
+
+/* Today tab: jump links on the left, month filter on the right, one shared frame */
+.today-jump-row {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  background: #fff;
+}
+
+.today-jump-row > #today-tab-tasks {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.today-jump-row > .today-month-filter {
+  flex: 0 1 auto;
+  margin-left: auto;
+}
+
+.today-jump-row button {
+  padding: 3px 10px !important;
+}
+
+/* Misc tab rows: same tight rhythm as the compact tables (Project tab trees are untouched) */
+.misc-compact .task-list {
+  padding: 6px;
+}
+
+.misc-compact .task-row {
+  padding: 2px 10px;
+  gap: 8px;
+  /* Rows share one boundary (like the Important table) instead of floating as separate cards */
+  border-top: none;
+  border-right: none;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 0;
+}
+
+.misc-compact .task-node,
+.misc-compact .task-children {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.misc-compact .task-due-date {
+  margin-top: 0;
+  padding: 0;
+}
+
+.misc-compact .task-due-date input {
+  padding: 2px 8px !important;
+}
+
+.misc-compact .task-actions button {
+  padding-top: 3px !important;
+  padding-bottom: 3px !important;
+}
+
+.misc-compact .task-name {
+  font-weight: 400;
 }

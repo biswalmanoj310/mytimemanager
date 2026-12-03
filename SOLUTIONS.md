@@ -16,6 +16,30 @@
 
 ## Solutions
 
+### SOL-030 — Compact Table Look Across Today / Upcoming / Important / Misc + Actions in Tab Bar
+| Field | Value |
+|-------|-------|
+| REQ | REQ-291 |
+| Date | 2026-12-03 |
+| Problem | Today-tab tables used 2px blue borders, bold text and 12px padding, unlike the clean Projects/Habits list tables; the floating action dock covered rows; Quick Jump and Month filter took two stacked rows |
+| Approach | One shared look in Tasks.css: `.cmp-wrap` (rounded, light shadow) + `table.cmp-table` (grey uppercase header, 1px row separators, 3px×10px cells, weight 400). `!important` is used deliberately because most of these tables carry legacy inline styles. Applied to the 4 Today tables, Upcoming, Important (+completed). Misc tab uses tree rows, so `.misc-compact` tightens `.task-row` only there (Project-tab trees untouched). `.today-jump-row` puts Quick Jump left / Month filter right inside one frame. `.tasks-header` is now absolutely positioned at the right end of the tab bar (`--tasks-actions-w` reserved on `.tasks-tabs`), tab padding reduced and labels shortened so all 12 tabs fit at ~1500px |
+| Files | `frontend/src/pages/Tasks.tsx`, `Tasks.css`, `UpcomingTasks.tsx`, `ImportantTasks.tsx` |
+| Outcome | Verified in Chrome at 1500px on Today, Upcoming, Important, Misc, Quarterly; Quick Add popup opens below the strip. Weekly/Daily/Monthly grids and Project-tab trees are unchanged. Quick Note slot reserved (REQ-289) |
+
+---
+
+### SOL-029 — Tasks Page: Floating Action Dock, Compact Today's-Only Rows, Per-Row Wrapping
+| Field | Value |
+|-------|-------|
+| REQ | REQ-290 |
+| Date | 2026-12-03 |
+| Problem | (1) One very long unbroken task name (a URL) widened the Name column, squeezing the other columns so every row in Today's Only Tasks got taller. (2) Rows had ~12px padding, so few tasks fit on screen. (3) The "My Time Manager Web Application" title bar cost a full row on every Tasks tab |
+| Approach | Today's Only table uses `table-layout: fixed` with explicit column widths and `overflow-wrap: anywhere` on the name cell, so only the long row grows. Cell padding 12px → 4px 10px (header 6px 10px, date input 2px 8px); colours untouched. Title `<h1>` removed from all 7 render paths; `.tasks-header` is now a fixed bottom-right pill dock holding ⚡ Quick Add + ➕ Add Task (popup opens upward), and `.tasks-page` has bottom padding so the dock never hides the last row |
+| Files | `frontend/src/pages/Tasks.tsx`, `frontend/src/pages/Tasks.css` |
+| Outcome | Verified in Chrome at 1500px: all rows single-line except the URL row. (Superseded: the floating dock was replaced by a tab-bar action strip in SOL-030.) |
+
+---
+
 ### SOL-001 — Multi-Platform Timezone Fix
 | Field | Value |
 |-------|-------|
@@ -285,6 +309,30 @@
 
 ---
 
+### SOL-028 — Upcoming Tab as an Agenda (one list, time-based sections, Move to…)
+| Field | Value |
+|-------|-------|
+| REQ | REQ-288 |
+| Date | 2026-11-21 |
+| Problem | Upcoming was split into Project / Goal / Important / Misc / Dream tables behind overlapping view buttons; the same task could appear twice, and repeating tasks and dream tasks cluttered a page meant for one-off work |
+| Approach | New `view=agenda` on `GET /api/upcoming-tasks/` returns every dated open one-off task as one deduped `tasks` list (`source` = which table/endpoint owns it, `kind` = Project/Goal/Misc/Important). Frontend buckets by due date (Sun–Sat weeks, first matching section wins) and renders one table per bucket. Move = PUT due date to the section's last day; a section is only offered when that day classifies into it (no \"This Week\" on a Saturday). Agenda excludes weekly/monthly/quarterly/yearly tasks and anything linked to a dream |
+| Files | `backend/app/routes/upcoming_tasks.py`, `frontend/src/pages/UpcomingTasks.tsx` |
+| Outcome | 38 tasks, each once. Edit/Done/Delete now use the right endpoint per `source` (misc-item and project tasks no longer hit `/api/tasks`). Verified in Chrome: sections render, Move to Tomorrow relocates the row (date restored afterwards). Other `view=` values are kept but unused by the UI |
+
+---
+
+### SOL-027 — Upcoming Tab: Tasks Due on the Last Day of a Range Were Dropped
+| Field | Value |
+|-------|-------|
+| REQ | REQ-287 |
+| Date | 2026-11-11 |
+| Problem | "This Week (0)" although 15 tasks were due 11/14 (the Saturday ending the week). Same bug under-counted This Month / Next Week and hid last-of-month tasks |
+| Approach | `due_date` is a `DateTime` stored as `2026-11-14 00:00:00.000000`; the filter bound `<= date(2026,11,14)` as the string `2026-11-14`, and SQLite string comparison put the longer value after it. Switched every range filter (lists + `count_tasks_in_range`) to an exclusive upper bound `< midnight of end+1 day` |
+| Files | `backend/app/routes/upcoming_tasks.py` |
+| Outcome | This Week 0 → 15, This Month 28 → 29, Next Week 6 → 10 (backend auto-reloads, no migration). Watch for the same `<= date` pattern on other DateTime columns |
+
+---
+
 ### SOL-026 — Shared Selector, Time Distribution Picker, 5-Series Trend Charts
 | Field | Value |
 |-------|-------|
@@ -330,7 +378,7 @@
 | Cause | Chrome fires `change` on month navigation, the page saved and refreshed. `TaskNode` is declared inside `Tasks()`, so every refresh gave it a new component identity and React remounted every row; Today-tab saves also called `loadTasks()` which swapped the whole page for the loading spinner |
 | Approach | Module-level stable `TaskNode` wrapper that delegates to the in-render `TaskNodeImpl`; `loadTasks()` shows the spinner only on the first load |
 | Files | `frontend/src/pages/Tasks.tsx` |
-| Outcome | Refreshes update rows in place so the popup survives. Round 2 (2026-10-24): month arrows past the current month still closed it (a Today task dated after today moves to Misc, removing the row). Added a module-level `DeferredDateInput` used by the auto-saving due-date inputs (Misc/Project trees, Today tab sections): it only saves once the picker is dismissed (page pointer activity, blur or Enter) |
+| Outcome | Refreshes update rows in place so the popup survives. Round 2 (2026-10-24): month arrows past the current month still closed it (a Today task dated after today moves to Misc, removing the row). Added a module-level `DeferredDateInput` used by the auto-saving due-date inputs (Misc/Project trees, Today tab sections): it only saves once the picker is dismissed (page pointer activity, blur or Enter). Round 3 (2026-11-01): `DeferredDateInput` moved to `components/DeferredDateInput.tsx` and applied to the Upcoming tab, whose `loadData()` also no longer swaps the page for the spinner after the first load |
 
 ---
 

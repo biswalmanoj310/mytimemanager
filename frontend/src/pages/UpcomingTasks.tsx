@@ -1,15 +1,26 @@
 /**
- * Upcoming Tasks Tab
- * Shows future tasks in table format matching Today's tab
- * Excludes daily tasks, habits, and challenges
+ * Upcoming Tasks Tab — agenda view
+ * One flat list of every dated, open one-off task (project, goal, misc, important), grouped by when it is due:
+ * Overdue → Today → Tomorrow → This Week → Next Week → This Month → Next Month → This Year → Next Year.
+ * Each task appears in exactly one section; "Move to" changes its due date so it lands in another section.
+ * Excludes repeating tasks (daily/weekly/monthly/quarterly/yearly), dream tasks, habits, and challenges
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
+import type { CSSProperties } from 'react';
 import { api } from '../services/api';
 import { useTaskContext } from '../contexts/TaskContext';
+import DeferredDateInput from '../components/DeferredDateInput';
+import RowOrderResetButton from '../components/RowOrderResetButton';
+import { useCustomRowOrder } from '../hooks/useCustomRowOrder';
+
+type TaskKind = 'project' | 'goal' | 'misc' | 'important';
+type TaskSource = 'task' | 'project_task' | 'misc_item';
 
 interface UpcomingTask {
   id: number;
+  source: TaskSource;
+  kind: TaskKind;
   name: string;
   description?: string;
   due_date: string;
@@ -21,8 +32,6 @@ interface UpcomingTask {
   project_name?: string;
   goal_name?: string;
   group_name?: string;
-  project_id?: number;
-  wish_title?: string;
   created_at?: string;
   days_old: number;
   postpone_count: number;
@@ -38,73 +47,111 @@ interface AgeDistribution {
 }
 
 interface UpcomingResponse {
-  view: string;
-  start_date: string;
-  end_date: string;
-  project_tasks: UpcomingTask[];
-  goal_tasks: UpcomingTask[];
-  important_tasks: UpcomingTask[];
-  misc_tasks: UpcomingTask[];
-  dream_tasks: UpcomingTask[];
-  available_months: Array<{
-    year: number;
-    month: number;
-    label: string;
-    count: number;
-  }>;
-  next_week_count: number;
-  next_month_count: number;
-  all_tasks_count: number;
+  tasks: UpcomingTask[];
   age_distribution: AgeDistribution;
   longest_tasks: UpcomingTask[];
 }
 
+type BucketKey =
+  | 'overdue' | 'today' | 'tomorrow' | 'this_week' | 'next_week'
+  | 'this_month' | 'next_month' | 'this_year' | 'next_year' | 'later';
+
+interface BucketDef {
+  key: BucketKey;
+  label: string;
+  icon: string;
+  color: string;
+  end: string | null; // last day (YYYY-MM-DD) that belongs to the bucket; null = no upper bound
+}
+
+const KIND_META: Record<TaskKind, { icon: string; label: string; bg: string; color: string }> = {
+  project:   { icon: '📂', label: 'Project',   bg: '#dbeafe', color: '#1d4ed8' },
+  goal:      { icon: '🎯', label: 'Goal',      bg: '#ede9fe', color: '#6d28d9' },
+  misc:      { icon: '📁', label: 'Misc',      bg: '#d1fae5', color: '#047857' },
+  important: { icon: '⭐', label: 'Important', bg: '#fef3c7', color: '#b45309' },
+};
+
+const pad = (n: number) => String(n).padStart(2, '0');
+const toYmd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const ymdToDate = (s: string) => {
+  const [y, m, d] = s.split('-').map(Number);
+  return new Date(y, m - 1, d);
+};
+const dueYmd = (t: UpcomingTask) => t.due_date.split('T')[0];
+
+// Weeks run Sunday–Saturday, matching the backend
+function buildBuckets(now: Date): BucketDef[] {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const weekEnd = addDays(today, 6 - today.getDay());
+  return [
+    { key: 'overdue',    label: 'Overdue',    icon: '🔥', color: '#dc2626', end: toYmd(addDays(today, -1)) },
+    { key: 'today',      label: 'Today',      icon: '📍', color: '#2563eb', end: toYmd(today) },
+    { key: 'tomorrow',   label: 'Tomorrow',   icon: '➡️', color: '#0891b2', end: toYmd(addDays(today, 1)) },
+    { key: 'this_week',  label: 'This Week',  icon: '🗓️', color: '#7c3aed', end: toYmd(weekEnd) },
+    { key: 'next_week',  label: 'Next Week',  icon: '📆', color: '#9333ea', end: toYmd(addDays(weekEnd, 7)) },
+    { key: 'this_month', label: 'This Month', icon: '🗓️', color: '#059669', end: toYmd(new Date(today.getFullYear(), today.getMonth() + 1, 0)) },
+    { key: 'next_month', label: 'Next Month', icon: '📅', color: '#d97706', end: toYmd(new Date(today.getFullYear(), today.getMonth() + 2, 0)) },
+    { key: 'this_year',  label: 'This Year',  icon: '🎯', color: '#475569', end: toYmd(new Date(today.getFullYear(), 11, 31)) },
+    { key: 'next_year',  label: 'Next Year',  icon: '🔭', color: '#64748b', end: toYmd(new Date(today.getFullYear() + 1, 11, 31)) },
+    { key: 'later',      label: 'Later',      icon: '🌅', color: '#94a3b8', end: null },
+  ];
+}
+
+// First bucket whose end date is on/after the due date; the order of buckets is the priority order
+function bucketOf(ymd: string, buckets: BucketDef[]): BucketKey {
+  for (const b of buckets) {
+    if (b.end === null || ymd <= b.end) return b.key;
+  }
+  return 'later';
+}
+
+const WEEKDAY_FMT: Intl.DateTimeFormatOptions = { weekday: 'short', month: 'short', day: 'numeric' };
+const formatDay = (ymd: string) => ymdToDate(ymd).toLocaleDateString('en-US', WEEKDAY_FMT);
+
+const taskEndpoint = (t: UpcomingTask) =>
+  t.source === 'project_task' ? `/api/projects/tasks/${t.id}`
+    : t.source === 'misc_item' ? `/api/misc-tasks/tasks/${t.id}`
+    : `/api/tasks/${t.id}`;
+
+const detailOf = (t: UpcomingTask): string => {
+  switch (t.kind) {
+    case 'project': return t.project_name || '';
+    case 'goal': return [t.goal_name, t.project_name].filter(Boolean).join(' › ');
+    case 'misc': return t.group_name || t.category_name || '';
+    default: return t.category_name || '';
+  }
+};
+
+type AgendaRow = UpcomingTask & { uid: string };
+
 export default function UpcomingTasks() {
   const { refreshAll } = useTaskContext();
+  const rowOrder = useCustomRowOrder('upcoming:agenda');
   const [data, setData] = useState<UpcomingResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState<'week' | 'month' | 'all'>('all');
-  const [selectedMonth, setSelectedMonth] = useState<{ year: number; month: number } | null>(null);
-  const [editingTaskId, setEditingTaskId] = useState<number | null>(null);
-  const [editingTaskType, setEditingTaskType] = useState<string>('');
+  const [editingUid, setEditingUid] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editDueDate, setEditDueDate] = useState('');
-  const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set());
+  const [collapsed, setCollapsed] = useState<Set<BucketKey>>(new Set());
   const [ageFilter, setAgeFilter] = useState<string | null>(null);
   const [showLongestWaiting, setShowLongestWaiting] = useState(false);
-  // Sub-task suggestion modal state
   const [subtaskModal, setSubtaskModal] = useState<{
     visible: boolean;
     parentTaskId: number | null;
     parentTaskName: string;
-    parentPillarId?: number;
-    parentCategoryId?: number;
-    parentFrequency?: string;
   }>({ visible: false, parentTaskId: null, parentTaskName: '' });
   const [subtaskName, setSubtaskName] = useState('');
 
   useEffect(() => {
     loadData();
-  }, [view, selectedMonth]);
+  }, []);
 
   const loadData = async () => {
     try {
-      setLoading(true);
-      const params: Record<string, any> = {};
-      
-      // If a specific month is selected, use month view
-      if (selectedMonth) {
-        params.view = 'month';
-        params.month = selectedMonth.month;
-        params.year = selectedMonth.year;
-      } else {
-        // Otherwise use the current view (week or all)
-        params.view = view;
-      }
-      
-      console.log('Loading upcoming tasks with params:', params);
-      const response = await api.get<UpcomingResponse>('/api/upcoming-tasks/', { params });
-      console.log('Upcoming tasks response:', response);
+      // Spinner only on first load; later refreshes update in place so open date pickers survive
+      if (!data) setLoading(true);
+      const response = await api.get<UpcomingResponse>('/api/upcoming-tasks/', { params: { view: 'agenda' } });
       setData(response);
     } catch (error) {
       console.error('Error loading upcoming tasks:', error);
@@ -113,46 +160,51 @@ export default function UpcomingTasks() {
     }
   };
 
-  const handleViewChange = (newView: 'week' | 'month' | 'all') => {
-    // Clear selected month when changing views
-    setSelectedMonth(null);
-    setView(newView);
+  const buckets = useMemo(() => buildBuckets(new Date()), [data]);
+
+  const filterByAge = (tasks: UpcomingTask[]): UpcomingTask[] => {
+    if (!ageFilter) return tasks;
+    return tasks.filter(t => {
+      const d = t.days_old || 0;
+      if (ageFilter === 'le7')  return d <= 7;
+      if (ageFilter === 'le15') return d > 7 && d <= 15;
+      if (ageFilter === 'le30') return d > 15 && d <= 30;
+      if (ageFilter === 'le60') return d > 30 && d <= 60;
+      if (ageFilter === 'le90') return d > 60 && d <= 90;
+      if (ageFilter === 'gt90') return d > 90;
+      return true;
+    });
   };
 
-  const formatDate = (dateStr: string) => {
-    return dateStr.split('T')[0]; // Returns YYYY-MM-DD for input[type="date"]
+  const grouped = useMemo(() => {
+    const map = new Map<BucketKey, AgendaRow[]>(buckets.map(b => [b.key, []]));
+    for (const t of filterByAge(data?.tasks ?? [])) {
+      map.get(bucketOf(dueYmd(t), buckets))!.push({ ...t, uid: `${t.source}:${t.id}` });
+    }
+    return map;
+  }, [data, buckets, ageFilter]);
+
+  // Moving a task sets its due date to the last day of the target section. A section is only offered
+  // when that day really falls inside it (e.g. no "This Week" on a Saturday, as today/tomorrow come first).
+  const moveTargets = useMemo(
+    () => buckets
+      .filter(b => b.key !== 'overdue' && b.key !== 'later' && b.end && bucketOf(b.end, buckets) === b.key)
+      .map(b => ({ key: b.key, label: b.label, icon: b.icon, date: b.end as string })),
+    [buckets]
+  );
+
+  const toggleSection = (key: BucketKey) => {
+    setCollapsed(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
   };
 
-  const formatDateDisplay = (dateStr: string) => {
-    const date = new Date(dateStr);
-    return date.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
-  };
-
-  const getDueDateColorClass = (dueDateStr: string | null): string => {
-    if (!dueDateStr) return '';
-    
-    const dueDate = new Date(dueDateStr);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    dueDate.setHours(0, 0, 0, 0);
-    
-    const diffTime = dueDate.getTime() - today.getTime();
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-    
-    if (diffDays < 0) return 'overdue';
-    if (diffDays <= 3) return 'urgent';
-    return '';
-  };
-
-  const handleUpdateTaskDueDate = async (taskId: number, taskType: string, newDate: string) => {
+  const updateDueDate = async (task: UpcomingTask, newDate: string) => {
     if (!newDate) return;
-    
     try {
-      const endpoint = taskType === 'project' 
-        ? `/api/projects/tasks/${taskId}`
-        : `/api/tasks/${taskId}`;
-      
-      await api.put(endpoint, { due_date: newDate });
+      await api.put(taskEndpoint(task), { due_date: newDate });
       await loadData();
       await refreshAll();
     } catch (error) {
@@ -161,17 +213,10 @@ export default function UpcomingTasks() {
     }
   };
 
-  const handleDeleteTask = async (taskId: number, taskType: string, taskName: string) => {
-    if (!confirm(`Are you sure you want to delete "${taskName}"?`)) {
-      return;
-    }
-    
+  const handleDeleteTask = async (task: UpcomingTask) => {
+    if (!confirm(`Are you sure you want to delete "${task.name}"?`)) return;
     try {
-      const endpoint = taskType === 'project' 
-        ? `/api/projects/tasks/${taskId}`
-        : `/api/tasks/${taskId}`;
-      
-      await api.delete(endpoint);
+      await api.delete(taskEndpoint(task));
       await loadData();
       await refreshAll();
     } catch (error) {
@@ -180,28 +225,37 @@ export default function UpcomingTasks() {
     }
   };
 
-  const handleEditTask = async (task: UpcomingTask, taskType: string) => {
-    setEditingTaskId(task.id);
-    setEditingTaskType(taskType);
-    setEditName(task.name);
-    setEditDueDate(formatDate(task.due_date));
+  const handleCompleteTask = async (task: UpcomingTask) => {
+    try {
+      if (task.source === 'misc_item') {
+        await api.put(taskEndpoint(task), { is_completed: true });
+      } else {
+        await api.post(`${taskEndpoint(task)}/complete`);
+      }
+      await loadData();
+      await refreshAll();
+    } catch (error) {
+      console.error('Error completing task:', error);
+      alert('Failed to complete task');
+    }
   };
 
-  const handleSaveEdit = async () => {
-    if (!editingTaskId) return;
-    
+  const handleEditTask = (row: AgendaRow) => {
+    setEditingUid(row.uid);
+    setEditName(row.name);
+    setEditDueDate(dueYmd(row));
+  };
+
+  const handleCancelEdit = () => {
+    setEditingUid(null);
+    setEditName('');
+    setEditDueDate('');
+  };
+
+  const handleSaveEdit = async (row: AgendaRow) => {
     try {
-      const endpoint = editingTaskType === 'project' 
-        ? `/api/projects/tasks/${editingTaskId}`
-        : `/api/tasks/${editingTaskId}`;
-      
-      await api.put(endpoint, {
-        name: editName,
-        due_date: editDueDate
-      });
-      
-      setEditingTaskId(null);
-      setEditingTaskType('');
+      await api.put(taskEndpoint(row), { name: editName, due_date: editDueDate });
+      handleCancelEdit();
       await loadData();
       await refreshAll();
     } catch (error) {
@@ -210,35 +264,10 @@ export default function UpcomingTasks() {
     }
   };
 
-  const handleCancelEdit = () => {
-    setEditingTaskId(null);
-    setEditingTaskType('');
-    setEditName('');
-    setEditDueDate('');
-  };
-
-  // Returns styling config for age badges
-  const getAgeBadgeStyle = (daysOld: number): { label: string; bg: string; color: string } => {
-    if (daysOld <= 7)  return { label: `${daysOld}d`, bg: '#dcfce7', color: '#15803d' };
-    if (daysOld <= 15) return { label: `${daysOld}d`, bg: '#fef9c3', color: '#854d0e' };
-    if (daysOld <= 30) return { label: `${daysOld}d`, bg: '#fef3c7', color: '#92400e' };
-    if (daysOld <= 60) return { label: `${daysOld}d`, bg: '#ffedd5', color: '#c2410c' };
-    if (daysOld <= 90) return { label: `${daysOld}d`, bg: '#fee2e2', color: '#b91c1c' };
-    return { label: `${daysOld}d`, bg: '#fce7f3', color: '#be185d' };
-  };
-
-  // Row background tint based on age
-  const getAgeRowBg = (daysOld: number, isOverdue: boolean): string => {
-    if (isOverdue) return '#fee2e2';
-    if (daysOld > 90) return '#fff0f5';
-    if (daysOld > 60) return '#fff7f0';
-    return '#fff';
-  };
-
   const handleCreateSubtask = async () => {
     if (!subtaskName.trim() || !subtaskModal.parentTaskId) return;
     try {
-      // Fetch parent task details to clone pillar/category
+      // Clone pillar/category from the parent
       const parent = await api.get<any>(`/api/tasks/${subtaskModal.parentTaskId}`);
       await api.post('/api/tasks/', {
         name: subtaskName.trim(),
@@ -258,412 +287,225 @@ export default function UpcomingTasks() {
     }
   };
 
-  // Filter tasks by age bucket
-  const filterByAge = (tasks: UpcomingTask[]): UpcomingTask[] => {
-    if (!ageFilter) return tasks;
-    return tasks.filter(t => {
-      const d = t.days_old || 0;
-      if (ageFilter === 'le7')  return d <= 7;
-      if (ageFilter === 'le15') return d > 7 && d <= 15;
-      if (ageFilter === 'le30') return d > 15 && d <= 30;
-      if (ageFilter === 'le60') return d > 30 && d <= 60;
-      if (ageFilter === 'le90') return d > 60 && d <= 90;
-      if (ageFilter === 'gt90') return d > 90;
-      return true;
-    });
+  const getAgeBadgeStyle = (daysOld: number): { label: string; bg: string; color: string } => {
+    if (daysOld <= 7)  return { label: `${daysOld}d`, bg: '#dcfce7', color: '#15803d' };
+    if (daysOld <= 15) return { label: `${daysOld}d`, bg: '#fef9c3', color: '#854d0e' };
+    if (daysOld <= 30) return { label: `${daysOld}d`, bg: '#fef3c7', color: '#92400e' };
+    if (daysOld <= 60) return { label: `${daysOld}d`, bg: '#ffedd5', color: '#c2410c' };
+    if (daysOld <= 90) return { label: `${daysOld}d`, bg: '#fee2e2', color: '#b91c1c' };
+    return { label: `${daysOld}d`, bg: '#fce7f3', color: '#be185d' };
   };
 
-  const toggleSection = (sectionId: string) => {
-    setExpandedSections(prev => {
-      const newSet = new Set(prev);
-      if (newSet.has(sectionId)) {
-        newSet.delete(sectionId);
-      } else {
-        newSet.add(sectionId);
-      }
-      return newSet;
-    });
+  const getAgeRowBg = (daysOld: number, isOverdue: boolean): string => {
+    if (isOverdue) return '#fef2f2';
+    if (daysOld > 90) return '#fff0f5';
+    if (daysOld > 60) return '#fff7f0';
+    return '#fff';
   };
 
-  const handleCompleteTask = async (taskId: number, taskType: string) => {
-    try {
-      const endpoint = taskType === 'project' 
-        ? `/api/projects/tasks/${taskId}/complete`
-        : taskType === 'misc'
-        ? `/api/misc-tasks/items/${taskId}/complete`
-        : `/api/tasks/${taskId}/complete`;
-      
-      await api.post(endpoint);
-      await loadData();
-      await refreshAll();
-    } catch (error) {
-      console.error('Error completing task:', error);
-      alert('Failed to complete task');
-    }
-  };
+  const actionButton = (bg: string): CSSProperties => ({
+    padding: '4px 10px',
+    fontSize: '11px',
+    backgroundColor: bg,
+    color: 'white',
+    border: 'none',
+    borderRadius: '4px',
+    cursor: 'pointer',
+    fontWeight: '600'
+  });
 
-  const renderTaskTable = (
-    sectionId: string,
-    title: string,
-    tasks: UpcomingTask[],
-    icon: string,
-    pillarColor: string,
-    taskType: string
-  ) => {
-    const filteredTasks = filterByAge(tasks);
-    if (filteredTasks.length === 0) return null;
+  const renderSection = (bucket: BucketDef) => {
+    const rows = grouped.get(bucket.key) ?? [];
+    if (rows.length === 0) return null;
 
-    const sortedTasks = [...filteredTasks].sort((a, b) => 
-      new Date(a.due_date).getTime() - new Date(b.due_date).getTime()
+    const sorted = rowOrder.applyOrderBy(
+      [...rows].sort((a, b) => dueYmd(a).localeCompare(dueYmd(b)) || a.name.localeCompare(b.name)),
+      r => r.uid,
+      bucket.key
     );
-
-    const isExpanded = expandedSections.has(sectionId);
+    const visibleIds = sorted.map(r => ({ id: r.uid }));
+    const isOpen = !collapsed.has(bucket.key);
+    const isOverdueSection = bucket.key === 'overdue';
+    const subtitle =
+      bucket.key === 'today' || bucket.key === 'tomorrow' ? formatDay(bucket.end!)
+        : isOverdueSection || bucket.key === 'later' || !bucket.end ? ''
+        : `through ${formatDay(bucket.end)}`;
+    const thStyle = (width?: string, align: 'left' | 'center' = 'left', last = false): CSSProperties => ({
+      padding: '8px 12px',
+      textAlign: align,
+      fontWeight: '600',
+      fontSize: '12px',
+      color: bucket.color,
+      width,
+      borderRight: last ? undefined : `1px solid ${bucket.color}55`
+    });
 
     return (
-      <div style={{ marginBottom: '30px' }}>
-        <div 
-          onClick={() => toggleSection(sectionId)}
+      <div key={bucket.key} id={`agenda-${bucket.key}`} style={{ marginBottom: '18px', scrollMarginTop: '80px' }}>
+        <div
+          onClick={() => toggleSection(bucket.key)}
           style={{
-            background: `linear-gradient(135deg, ${pillarColor} 0%, ${pillarColor}dd 100%)`,
-            padding: '14px 20px',
+            background: `linear-gradient(135deg, ${bucket.color} 0%, ${bucket.color}dd 100%)`,
+            padding: '8px 16px',
             borderRadius: '8px',
-            marginBottom: isExpanded ? '12px' : '0',
-            boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
+            marginBottom: isOpen ? '8px' : 0,
+            boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
             cursor: 'pointer',
-            transition: 'all 0.2s ease',
-            userSelect: 'none'
-          }}
-          onMouseEnter={(e) => e.currentTarget.style.transform = 'translateY(-1px)'}
-          onMouseLeave={(e) => e.currentTarget.style.transform = 'translateY(0)'}
-        >
-          <h3 style={{ 
-            margin: 0, 
-            color: '#ffffff', 
-            fontSize: '18px', 
-            fontWeight: '600', 
-            display: 'flex', 
-            alignItems: 'center', 
-            gap: '8px',
+            userSelect: 'none',
+            color: '#fff',
+            display: 'flex',
+            alignItems: 'center',
             justifyContent: 'space-between'
-          }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span>{icon}</span>
-              <span>{title} ({sortedTasks.length}{ageFilter ? ` filtered` : ''})</span>
-            </span>
-            <span style={{ fontSize: '14px' }}>
-              {isExpanded ? '▼' : '▶'}
-            </span>
-          </h3>
+          }}
+        >
+          <span style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
+            <span style={{ fontSize: '16px', fontWeight: 600 }}>{bucket.icon} {bucket.label} ({rows.length})</span>
+            {subtitle && <span style={{ fontSize: '12px', opacity: 0.9 }}>{subtitle}</span>}
+          </span>
+          <span style={{ fontSize: '13px' }}>{isOpen ? '▼' : '▶'}</span>
         </div>
 
-        {isExpanded && (
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ 
-              width: '100%', 
-              borderCollapse: 'collapse', 
-              border: `2px solid ${pillarColor}` 
-            }}>
-            <thead>
-              <tr style={{ backgroundColor: `${pillarColor}20`, borderBottom: `3px solid ${pillarColor}` }}>
-                <th style={{ 
-                  padding: '12px', 
-                  textAlign: 'left', 
-                  fontWeight: '600', 
-                  color: `${pillarColor}`,
-                  borderRight: `2px solid ${pillarColor}` 
-                }}>
-                  Task Name
-                </th>
-                <th style={{ 
-                  padding: '12px', 
-                  textAlign: 'left', 
-                  fontWeight: '600', 
-                  color: `${pillarColor}`,
-                  width: '200px',
-                  borderRight: `2px solid ${pillarColor}` 
-                }}>
-                  {taskType === 'project' ? 'Project' : taskType === 'misc' ? 'Group' : 'Category'}
-                </th>
-                <th style={{ 
-                  padding: '12px', 
-                  textAlign: 'center', 
-                  fontWeight: '600', 
-                  color: `${pillarColor}`,
-                  width: '150px',
-                  borderRight: `2px solid ${pillarColor}` 
-                }}>
-                  Target Date
-                </th>
-                <th style={{ 
-                  padding: '12px', 
-                  textAlign: 'center', 
-                  fontWeight: '600', 
-                  color: `${pillarColor}`,
-                  width: '80px',
-                  borderRight: `2px solid ${pillarColor}` 
-                }}>
-                  Age
-                </th>
-                <th style={{ 
-                  padding: '12px', 
-                  textAlign: 'center', 
-                  fontWeight: '600', 
-                  color: `${pillarColor}`,
-                  width: '280px' 
-                }}>
-                  Action
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {sortedTasks.map((task) => {
-                const dueDateClass = getDueDateColorClass(task.due_date);
-                const isOverdue = dueDateClass === 'overdue';
-                const isEditing = editingTaskId === task.id && editingTaskType === taskType;
-                const daysOld = task.days_old || 0;
-                const rowBgColor = getAgeRowBg(daysOld, isOverdue);
-                const rowHoverColor = isOverdue ? '#fecaca' : daysOld > 90 ? '#ffe4ef' : '#f1f5f9';
-                const ageBadge = getAgeBadgeStyle(daysOld);
-                
-                return (
-                  <tr 
-                    key={task.id}
-                    style={{
-                      borderBottom: '1px solid #e2e8f0',
-                      backgroundColor: rowBgColor,
-                      transition: 'background-color 0.15s ease'
-                    }}
-                    onMouseEnter={(e) => e.currentTarget.style.backgroundColor = rowHoverColor}
-                    onMouseLeave={(e) => e.currentTarget.style.backgroundColor = rowBgColor}
-                  >
-                    <td style={{ 
-                      padding: '12px', 
-                      fontSize: '14px', 
-                      fontWeight: '600', 
-                      color: '#1e293b', 
-                      borderRight: `2px solid ${pillarColor}`,
-                      background: 'inherit' 
-                    }}>
-                      {isEditing ? (
-                        <input
-                          type="text"
-                          value={editName}
-                          onChange={(e) => setEditName(e.target.value)}
-                          style={{
-                            width: '100%',
-                            padding: '4px 8px',
-                            fontSize: '14px',
-                            border: '1px solid #cbd5e1',
-                            borderRadius: '4px',
-                            fontWeight: '600'
-                          }}
-                          autoFocus
-                        />
-                      ) : (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                          <span>{task.name}</span>
-                          {(task.postpone_count || 0) > 0 && (
-                            <span style={{
-                              fontSize: '10px',
-                              color: (task.postpone_count || 0) >= 3 ? '#be185d' : '#6b7280',
-                              fontWeight: 'normal'
-                            }}>
-                              {(task.postpone_count || 0) >= 3
-                                ? `⚠️ Postponed ${task.postpone_count}× — needs attention`
-                                : `↩ Postponed ${task.postpone_count}×`}
-                            </span>
-                          )}
+        {isOpen && (
+          <div className="cmp-wrap" style={{ overflowX: 'auto' }}>
+            <table className="cmp-table" style={{ width: '100%' }}>
+              <thead>
+                <tr style={{ backgroundColor: `${bucket.color}15`, borderBottom: `2px solid ${bucket.color}` }}>
+                  <th style={thStyle()}>Task Name</th>
+                  <th style={thStyle('220px')}>Type / Category</th>
+                  <th style={thStyle('140px', 'center')}>Target Date</th>
+                  <th style={thStyle('64px', 'center')}>Age</th>
+                  <th style={thStyle('250px', 'center', true)}>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sorted.map(task => {
+                  const isOverdue = isOverdueSection;
+                  const isEditing = editingUid === task.uid;
+                  const daysOld = task.days_old || 0;
+                  const rowBg = getAgeRowBg(daysOld, isOverdue);
+                  const rowHover = isOverdue ? '#fee2e2' : daysOld > 90 ? '#ffe4ef' : '#f1f5f9';
+                  const ageBadge = getAgeBadgeStyle(daysOld);
+                  const kind = KIND_META[task.kind];
+                  const detail = detailOf(task);
+                  const currentBucket = bucket.key;
+
+                  return (
+                    <tr
+                      key={task.uid}
+                      style={{ borderBottom: '1px solid #e2e8f0', backgroundColor: rowBg, transition: 'background-color 0.15s ease' }}
+                      onMouseEnter={(e) => e.currentTarget.style.backgroundColor = rowHover}
+                      onMouseLeave={(e) => e.currentTarget.style.backgroundColor = rowBg}
+                      {...rowOrder.rowProps(task.uid, visibleIds, bucket.key)}
+                    >
+                      <td style={{ padding: '8px 12px', fontSize: '14px', fontWeight: 600, color: '#1e293b', borderRight: '1px solid #e2e8f0', background: 'inherit' }}>
+                        {isEditing ? (
+                          <input
+                            type="text"
+                            value={editName}
+                            onChange={(e) => setEditName(e.target.value)}
+                            style={{ width: '100%', padding: '4px 8px', fontSize: '14px', border: '1px solid #cbd5e1', borderRadius: '4px', fontWeight: 600 }}
+                            autoFocus
+                          />
+                        ) : (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                            <span>{task.name}</span>
+                            {(task.postpone_count || 0) > 0 && (
+                              <span style={{ fontSize: '10px', color: task.postpone_count >= 3 ? '#be185d' : '#6b7280', fontWeight: 'normal' }}>
+                                {task.postpone_count >= 3
+                                  ? `⚠️ Postponed ${task.postpone_count}× — needs attention`
+                                  : `↩ Postponed ${task.postpone_count}×`}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td style={{ padding: '8px 12px', fontSize: '13px', color: '#64748b', borderRight: '1px solid #e2e8f0', background: 'inherit' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', alignItems: 'flex-start' }}>
+                          <span style={{
+                            padding: '1px 8px', borderRadius: '10px', fontSize: '11px', fontWeight: 700,
+                            backgroundColor: kind.bg, color: kind.color, whiteSpace: 'nowrap'
+                          }}>
+                            {kind.icon} {kind.label}
+                          </span>
+                          {detail && <span style={{ fontSize: '12px' }}>{detail}</span>}
                         </div>
-                      )}
-                    </td>
-                    <td style={{ 
-                      padding: '12px', 
-                      fontSize: '13px', 
-                      color: '#64748b', 
-                      borderRight: `2px solid ${pillarColor}`,
-                      background: 'inherit' 
-                    }}>
-                      {taskType === 'project' && task.project_name && `📂 ${task.project_name}`}
-                      {taskType === 'misc' && task.group_name && `📋 ${task.group_name}`}
-                      {taskType === 'goal' && task.goal_name && `🎯 ${task.goal_name}`}
-                      {taskType === 'important' && task.category_name}
-                      {taskType === 'dream' && task.wish_title && `💭 ${task.wish_title}`}
-                    </td>
-                    <td style={{ 
-                      padding: '8px', 
-                      textAlign: 'center', 
-                      borderRight: `2px solid ${pillarColor}`,
-                      background: 'inherit' 
-                    }}>
-                      {isEditing ? (
-                        <input
-                          type="date"
-                          value={editDueDate}
-                          onChange={(e) => setEditDueDate(e.target.value)}
-                          style={{
-                            padding: '4px 8px',
-                            fontSize: '12px',
-                            border: '1px solid #cbd5e1',
-                            borderRadius: '4px'
-                          }}
-                        />
-                      ) : (
-                        <input 
-                          type="date"
-                          value={formatDate(task.due_date)}
-                          onChange={(e) => handleUpdateTaskDueDate(task.id, taskType, e.target.value)}
-                          style={{
-                            border: '1px solid #cbd5e1',
-                            padding: '4px 8px',
-                            borderRadius: '4px',
-                            cursor: 'pointer',
-                            fontSize: '12px',
-                            backgroundColor: isOverdue ? '#fee2e2' : '#fff',
-                            color: isOverdue ? '#dc2626' : '#475569'
-                          }}
-                          title="Click to change due date"
-                        />
-                      )}
-                    </td>
-                    {/* Age cell */}
-                    <td style={{
-                      padding: '8px',
-                      textAlign: 'center',
-                      borderRight: `2px solid ${pillarColor}`,
-                      background: 'inherit'
-                    }}>
-                      <span style={{
-                        display: 'inline-block',
-                        padding: '2px 7px',
-                        borderRadius: '12px',
-                        fontSize: '11px',
-                        fontWeight: '600',
-                        backgroundColor: ageBadge.bg,
-                        color: ageBadge.color,
-                        whiteSpace: 'nowrap'
-                      }}>
-                        {ageBadge.label}
-                      </span>
-                    </td>
-                    <td style={{ 
-                      padding: '8px', 
-                      textAlign: 'center', 
-                      background: 'inherit' 
-                    }}>
-                      {isEditing ? (
-                        <div style={{ display: 'flex', gap: '4px', justifyContent: 'center' }}>
-                          <button
-                            onClick={handleSaveEdit}
+                      </td>
+                      <td style={{ padding: '6px 8px', textAlign: 'center', borderRight: '1px solid #e2e8f0', background: 'inherit' }}>
+                        {isEditing ? (
+                          <input
+                            type="date"
+                            value={editDueDate}
+                            onChange={(e) => setEditDueDate(e.target.value)}
+                            style={{ padding: '4px 8px', fontSize: '12px', border: '1px solid #cbd5e1', borderRadius: '4px' }}
+                          />
+                        ) : (
+                          <DeferredDateInput
+                            value={dueYmd(task)}
+                            onChange={(e) => updateDueDate(task, e.target.value)}
                             style={{
-                              padding: '4px 10px',
-                              fontSize: '11px',
-                              backgroundColor: '#10b981',
-                              color: 'white',
-                              border: 'none',
+                              border: '1px solid #cbd5e1',
+                              padding: '4px 8px',
                               borderRadius: '4px',
                               cursor: 'pointer',
-                              fontWeight: '600'
+                              fontSize: '12px',
+                              backgroundColor: isOverdue ? '#fee2e2' : '#fff',
+                              color: isOverdue ? '#dc2626' : '#475569'
                             }}
-                          >
-                            💾 Save
-                          </button>
-                          <button
-                            onClick={handleCancelEdit}
-                            style={{
-                              padding: '4px 10px',
-                              fontSize: '11px',
-                              backgroundColor: '#6b7280',
-                              color: 'white',
-                              border: 'none',
-                              borderRadius: '4px',
-                              cursor: 'pointer',
-                              fontWeight: '600'
-                            }}
-                          >
-                            ❌ Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <div style={{ display: 'flex', gap: '4px', justifyContent: 'center' }}>
-                          <button
-                            onClick={() => handleEditTask(task, taskType)}
-                            style={{
-                              padding: '4px 10px',
-                              fontSize: '11px',
-                              backgroundColor: '#3b82f6',
-                              color: 'white',
-                              border: 'none',
-                              borderRadius: '4px',
-                              cursor: 'pointer',
-                              fontWeight: '600'
-                            }}
-                            title="Edit task name and date"
-                          >
-                            ✏️ Edit
-                          </button>
-                          <button
-                            onClick={() => handleCompleteTask(task.id, taskType)}
-                            style={{
-                              padding: '4px 10px',
-                              fontSize: '11px',
-                              backgroundColor: '#10b981',
-                              color: 'white',
-                              border: 'none',
-                              borderRadius: '4px',
-                              cursor: 'pointer',
-                              fontWeight: '600'
-                            }}
-                            title="Mark as complete"
-                          >
-                            ✅ Done
-                          </button>
-                          <button
-                            onClick={() => handleDeleteTask(task.id, taskType, task.name)}
-                            style={{
-                              padding: '4px 10px',
-                              fontSize: '11px',
-                              backgroundColor: '#ef4444',
-                              color: 'white',
-                              border: 'none',
-                              borderRadius: '4px',
-                              cursor: 'pointer',
-                              fontWeight: '600'
-                            }}
-                            title="Delete task"
-                          >
-                            🗑️ Delete
-                          </button>
-                          {(task.postpone_count || 0) >= 3 && (
-                            <button
-                              onClick={() => setSubtaskModal({
-                                visible: true,
-                                parentTaskId: task.id,
-                                parentTaskName: task.name
-                              })}
-                              style={{
-                                padding: '4px 10px',
-                                fontSize: '11px',
-                                backgroundColor: '#7c3aed',
-                                color: 'white',
-                                border: 'none',
-                                borderRadius: '4px',
-                                cursor: 'pointer',
-                                fontWeight: '600'
+                            title="Click to change due date"
+                          />
+                        )}
+                      </td>
+                      <td style={{ padding: '6px 8px', textAlign: 'center', borderRight: '1px solid #e2e8f0', background: 'inherit' }}>
+                        <span style={{
+                          display: 'inline-block', padding: '2px 7px', borderRadius: '12px', fontSize: '11px', fontWeight: 600,
+                          backgroundColor: ageBadge.bg, color: ageBadge.color, whiteSpace: 'nowrap'
+                        }}>
+                          {ageBadge.label}
+                        </span>
+                      </td>
+                      <td style={{ padding: '6px 8px', textAlign: 'center', background: 'inherit' }}>
+                        {isEditing ? (
+                          <div style={{ display: 'flex', gap: '4px', justifyContent: 'center' }}>
+                            <button onClick={() => handleSaveEdit(task)} style={actionButton('#10b981')}>💾 Save</button>
+                            <button onClick={handleCancelEdit} style={actionButton('#6b7280')}>❌ Cancel</button>
+                          </div>
+                        ) : (
+                          <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', alignItems: 'center' }}>
+                            <select
+                              value=""
+                              onChange={(e) => {
+                                const target = moveTargets.find(m => m.key === e.target.value);
+                                if (target) updateDueDate(task, target.date);
                               }}
-                              title="This task has been postponed 3+ times. Break it into smaller sub-tasks!"
+                              title="Move to another section (sets the due date to the last day of it)"
+                              style={{ padding: '3px 4px', fontSize: '11px', border: '1px solid #cbd5e1', borderRadius: '4px', backgroundColor: '#fff', color: '#334155', cursor: 'pointer' }}
                             >
-                              🔀 Break it down
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                              <option value="">↔ Move to…</option>
+                              {moveTargets.filter(m => m.key !== currentBucket).map(m => (
+                                <option key={m.key} value={m.key}>{m.icon} {m.label} · {formatDay(m.date)}</option>
+                              ))}
+                            </select>
+                            <button onClick={() => handleEditTask(task)} style={actionButton('#3b82f6')} title="Edit task name and date">✏️</button>
+                            <button onClick={() => handleCompleteTask(task)} style={actionButton('#10b981')} title="Mark as complete">✅</button>
+                            <button onClick={() => handleDeleteTask(task)} style={actionButton('#ef4444')} title="Delete task">🗑️</button>
+                            {task.postpone_count >= 3 && task.source === 'task' && (
+                              <button
+                                onClick={() => setSubtaskModal({ visible: true, parentTaskId: task.id, parentTaskName: task.name })}
+                                style={actionButton('#7c3aed')}
+                                title="This task has been postponed 3+ times. Break it into smaller sub-tasks!"
+                              >
+                                🔀
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     );
@@ -677,228 +519,117 @@ export default function UpcomingTasks() {
     return <div style={{ padding: '20px', textAlign: 'center' }}>No data available</div>;
   }
 
-  const totalTasks = 
-    data.project_tasks.length + 
-    data.goal_tasks.length + 
-    data.important_tasks.length + 
-    data.misc_tasks.length +
-    data.dream_tasks.length;
+  const totalTasks = data.tasks.length;
+  const shownTasks = Array.from(grouped.values()).reduce((n, rows) => n + rows.length, 0);
+  const nonEmptyBuckets = buckets.filter(b => (grouped.get(b.key)?.length ?? 0) > 0);
 
   return (
-    <div style={{ padding: '20px' }}>
-      {/* Header with View Toggle + Age Distribution */}
-      <div style={{
-        marginBottom: '20px',
-        padding: '16px',
-        backgroundColor: '#f3f4f6',
-        borderRadius: '8px'
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0' }}>
+    <div style={{ padding: 0 }}>
+      <div style={{ marginBottom: '10px', padding: '8px', backgroundColor: '#f9fafb', borderRadius: '8px', border: '1px solid #e5e7eb' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
           <div>
-            <h2 style={{ margin: 0, fontSize: '20px', fontWeight: '600', color: '#1f2937' }}>
-              📅 Upcoming Tasks
-            </h2>
-            {data && (
-              <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: '#6b7280' }}>
-                {formatDateDisplay(data.start_date)} - {formatDateDisplay(data.end_date)} • {totalTasks} tasks
-              </p>
-            )}
+            <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 600, color: '#1f2937' }}>📅 Upcoming Tasks</h2>
+            <p style={{ margin: '2px 0 0 0', fontSize: '13px', color: '#6b7280' }}>
+              Agenda • {ageFilter ? `${shownTasks} of ${totalTasks}` : totalTasks} tasks
+            </p>
           </div>
+          {totalTasks > 0 && data.age_distribution && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '11px', fontWeight: 600, color: '#6b7280', whiteSpace: 'nowrap' }}>🕰️ Filter by age:</span>
+              {([
+                { key: 'le7',  label: '≤ 7 days',   bg: '#dcfce7', border: '#86efac', color: '#15803d' },
+                { key: 'le15', label: '8–15 days',  bg: '#fef9c3', border: '#fde047', color: '#854d0e' },
+                { key: 'le30', label: '16–30 days', bg: '#fef3c7', border: '#fcd34d', color: '#92400e' },
+                { key: 'le60', label: '31–60 days', bg: '#ffedd5', border: '#fdba74', color: '#c2410c' },
+                { key: 'le90', label: '61–90 days', bg: '#fee2e2', border: '#fca5a5', color: '#b91c1c' },
+                { key: 'gt90', label: '> 90 days',  bg: '#fce7f3', border: '#f9a8d4', color: '#be185d' },
+              ] as const).map(({ key, label, bg, border, color }) => {
+                const count = data.age_distribution[key] || 0;
+                const isActive = ageFilter === key;
+                return (
+                  <button
+                    key={key}
+                    onClick={() => setAgeFilter(isActive ? null : key)}
+                    disabled={count === 0}
+                    style={{
+                      padding: '5px 10px',
+                      borderRadius: '8px',
+                      border: `2px solid ${isActive ? color : border}`,
+                      backgroundColor: isActive ? color : bg,
+                      color: isActive ? '#fff' : color,
+                      cursor: count === 0 ? 'default' : 'pointer',
+                      opacity: count === 0 ? 0.35 : 1,
+                      fontWeight: 600,
+                      fontSize: '12px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: '1px',
+                      minWidth: '58px',
+                      transition: 'all 0.15s ease'
+                    }}
+                  >
+                    <span style={{ fontSize: '15px', fontWeight: 700, lineHeight: 1 }}>{count}</span>
+                    <span style={{ fontSize: '10px', fontWeight: 500, lineHeight: 1 }}>{label}</span>
+                  </button>
+                );
+              })}
+              {ageFilter && (
+                <button
+                  onClick={() => setAgeFilter(null)}
+                  style={{ fontSize: '11px', padding: '3px 8px', backgroundColor: '#6b7280', color: 'white', border: 'none', borderRadius: '12px', cursor: 'pointer' }}
+                >✕ Clear</button>
+              )}
+            </div>
+          )}
         </div>
 
+        {/* Jump chips: one per non-empty section */}
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+          {nonEmptyBuckets.map(b => (
+            <button
+              key={b.key}
+              onClick={() => {
+                setCollapsed(prev => { const next = new Set(prev); next.delete(b.key); return next; });
+                document.getElementById(`agenda-${b.key}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+              style={{
+                padding: '5px 12px', fontSize: '12px', fontWeight: 600, borderRadius: '14px',
+                border: `1px solid ${b.color}`, backgroundColor: '#fff', color: b.color, cursor: 'pointer'
+              }}
+            >
+              {b.icon} {b.label} ({grouped.get(b.key)!.length})
+            </button>
+          ))}
+
+          <RowOrderResetButton visible={rowOrder.isCustom} onReset={rowOrder.reset} defaultLabel="Target date" />
+
+          {data.longest_tasks && data.longest_tasks.length > 0 && (
+            <button
+              onClick={() => setShowLongestWaiting(v => !v)}
+              style={{
+                marginLeft: 'auto',
+                padding: '6px 14px',
+                fontSize: '12px',
+                backgroundColor: showLongestWaiting ? '#ea580c' : '#fff7f0',
+                color: showLongestWaiting ? '#fff' : '#9a3412',
+                border: '1px solid #fed7aa',
+                borderRadius: '6px',
+                cursor: 'pointer',
+                fontWeight: 600,
+                whiteSpace: 'nowrap'
+              }}
+            >
+              ⏳ Longest Waiting — Top {data.longest_tasks.length} {showLongestWaiting ? '▲' : '▼'}
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Browse Tasks by Week/Month */}
-      {data && (
-        <div style={{
-          marginBottom: '20px',
-          padding: '14px',
-          backgroundColor: '#f9fafb',
-          borderRadius: '8px',
-          border: '1px solid #e5e7eb'
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
-            <h4 style={{ margin: 0, fontSize: '14px', fontWeight: '600', color: '#374151' }}>
-              🗓️ Browse Tasks
-            </h4>
-            {/* Age distribution — compact pills, right side of Browse Tasks header */}
-            {data && totalTasks > 0 && data.age_distribution && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                <span style={{ fontSize: '11px', fontWeight: '600', color: '#6b7280', whiteSpace: 'nowrap' }}>🕰️ Filter by age:</span>
-                {([
-                  { key: 'le7',  label: '≤ 7 days',   bg: '#dcfce7', border: '#86efac', color: '#15803d' },
-                  { key: 'le15', label: '8–15 days',  bg: '#fef9c3', border: '#fde047', color: '#854d0e' },
-                  { key: 'le30', label: '16–30 days', bg: '#fef3c7', border: '#fcd34d', color: '#92400e' },
-                  { key: 'le60', label: '31–60 days', bg: '#ffedd5', border: '#fdba74', color: '#c2410c' },
-                  { key: 'le90', label: '61–90 days', bg: '#fee2e2', border: '#fca5a5', color: '#b91c1c' },
-                  { key: 'gt90', label: '> 90 days',  bg: '#fce7f3', border: '#f9a8d4', color: '#be185d' },
-                ] as const).map(({ key, label, bg, border, color }) => {
-                  const count = data.age_distribution[key] || 0;
-                  const isActive = ageFilter === key;
-                  return (
-                    <button
-                      key={key}
-                      onClick={() => setAgeFilter(isActive ? null : key)}
-                      disabled={count === 0}
-                      style={{
-                        padding: '5px 10px',
-                        borderRadius: '8px',
-                        border: `2px solid ${isActive ? color : border}`,
-                        backgroundColor: isActive ? color : bg,
-                        color: isActive ? '#fff' : color,
-                        cursor: count === 0 ? 'default' : 'pointer',
-                        opacity: count === 0 ? 0.35 : 1,
-                        fontWeight: '600',
-                        fontSize: '12px',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        alignItems: 'center',
-                        gap: '1px',
-                        minWidth: '58px',
-                        transition: 'all 0.15s ease'
-                      }}
-                    >
-                      <span style={{ fontSize: '15px', fontWeight: '700', lineHeight: 1 }}>{count}</span>
-                      <span style={{ fontSize: '10px', fontWeight: '500', lineHeight: 1 }}>{label}</span>
-                    </button>
-                  );
-                })}
-                {ageFilter && (
-                  <button
-                    onClick={() => setAgeFilter(null)}
-                    style={{ fontSize: '11px', padding: '3px 8px', backgroundColor: '#6b7280', color: 'white', border: 'none', borderRadius: '12px', cursor: 'pointer' }}
-                  >✕ Clear</button>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-            {/* All Tasks Button */}
-            <button
-              onClick={() => {
-                setSelectedMonth(null);
-                setView('all');
-              }}
-              style={{
-                padding: '8px 16px',
-                fontSize: '13px',
-                backgroundColor: view === 'all' && !selectedMonth ? '#3b82f6' : '#fff',
-                color: view === 'all' && !selectedMonth ? '#fff' : '#374151',
-                border: '1px solid #d1d5db',
-                borderRadius: '6px',
-                cursor: 'pointer',
-                fontWeight: '500'
-              }}
-            >
-              📊 All Tasks ({data.all_tasks_count})
-            </button>
-            
-            {/* Next Week Button */}
-            <button
-              onClick={() => {
-                setSelectedMonth(null);
-                setView('week');
-              }}
-              style={{
-                padding: '8px 16px',
-                fontSize: '13px',
-                backgroundColor: view === 'week' && !selectedMonth ? '#3b82f6' : '#fff',
-                color: view === 'week' && !selectedMonth ? '#fff' : '#374151',
-                border: '1px solid #d1d5db',
-                borderRadius: '6px',
-                cursor: 'pointer',
-                fontWeight: '500'
-              }}
-            >
-              📆 Next Week ({data.next_week_count})
-            </button>
-            
-            {/* Next Month Button */}
-            <button
-              onClick={() => {
-                setSelectedMonth(null);
-                setView('month');
-              }}
-              style={{
-                padding: '8px 16px',
-                fontSize: '13px',
-                backgroundColor: view === 'month' && !selectedMonth ? '#3b82f6' : '#fff',
-                color: view === 'month' && !selectedMonth ? '#fff' : '#374151',
-                border: '1px solid #d1d5db',
-                borderRadius: '6px',
-                cursor: 'pointer',
-                fontWeight: '500'
-              }}
-            >
-              📅 Next Month ({data.next_month_count})
-            </button>
-            
-            {/* Specific Month Buttons */}
-            {data.available_months.map(month => (
-              <button
-                key={`${month.year}-${month.month}`}
-                onClick={() => {
-                  setSelectedMonth({ year: month.year, month: month.month });
-                  setView('month');
-                }}
-                style={{
-                  padding: '8px 16px',
-                  fontSize: '13px',
-                  backgroundColor: 
-                    selectedMonth?.year === month.year && selectedMonth?.month === month.month
-                      ? '#3b82f6'
-                      : '#fff',
-                  color:
-                    selectedMonth?.year === month.year && selectedMonth?.month === month.month
-                      ? '#fff'
-                      : '#374151',
-                  border: '1px solid #d1d5db',
-                  borderRadius: '6px',
-                  cursor: 'pointer',
-                  fontWeight: '500'
-                }}
-              >
-                {month.label} ({month.count})
-              </button>
-            ))}
-
-            {/* Longest Waiting toggle — right side */}
-            {data.longest_tasks && data.longest_tasks.length > 0 && (
-              <button
-                onClick={() => setShowLongestWaiting(v => !v)}
-                style={{
-                  marginLeft: 'auto',
-                  padding: '7px 14px',
-                  fontSize: '12px',
-                  backgroundColor: showLongestWaiting ? '#ea580c' : '#fff7f0',
-                  color: showLongestWaiting ? '#fff' : '#9a3412',
-                  border: '1px solid #fed7aa',
-                  borderRadius: '6px',
-                  cursor: 'pointer',
-                  fontWeight: '600',
-                  whiteSpace: 'nowrap'
-                }}
-              >
-                ⏳ Longest Waiting — Top {data.longest_tasks.length} {showLongestWaiting ? '▲' : '▼'}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ===== LONGEST WAITING TASKS PANEL (collapsible) ===== */}
-      {data && data.longest_tasks && data.longest_tasks.length > 0 && showLongestWaiting && (
-        <div style={{
-          marginBottom: '20px',
-          padding: '16px',
-          backgroundColor: '#fff7f0',
-          borderRadius: '10px',
-          border: '1px solid #fed7aa',
-          boxShadow: '0 1px 3px rgba(0,0,0,0.06)'
-        }}>
+      {data.longest_tasks && data.longest_tasks.length > 0 && showLongestWaiting && (
+        <div style={{ marginBottom: '20px', padding: '16px', backgroundColor: '#fff7f0', borderRadius: '10px', border: '1px solid #fed7aa', boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
-            <h4 style={{ margin: 0, fontSize: '14px', fontWeight: '700', color: '#9a3412' }}>
+            <h4 style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: '#9a3412' }}>
               ⏳ Longest Waiting — Top {data.longest_tasks.length} Oldest Tasks
             </h4>
             <button
@@ -910,36 +641,19 @@ export default function UpcomingTasks() {
             {data.longest_tasks.map((task, idx) => {
               const badge = getAgeBadgeStyle(task.days_old || 0);
               return (
-                <div key={`${task.id}-${idx}`} style={{
-                  display: 'flex', alignItems: 'center', gap: '10px',
-                  padding: '8px 12px',
-                  backgroundColor: '#fff',
-                  borderRadius: '6px',
-                  border: '1px solid #fed7aa'
-                }}>
+                <div key={`${task.source}-${task.id}`} style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '8px 12px', backgroundColor: '#fff', borderRadius: '6px', border: '1px solid #fed7aa' }}>
                   <span style={{
-                    width: '22px', height: '22px',
-                    borderRadius: '50%',
-                    backgroundColor: '#ea580c',
-                    color: 'white',
-                    fontSize: '11px', fontWeight: '700',
-                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    flexShrink: 0
+                    width: '22px', height: '22px', borderRadius: '50%', backgroundColor: '#ea580c', color: 'white',
+                    fontSize: '11px', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0
                   }}>{idx + 1}</span>
-                  <span style={{ flex: 1, fontSize: '13px', fontWeight: '600', color: '#1e293b' }}>{task.name}</span>
-                  <span style={{
-                    padding: '2px 8px', borderRadius: '12px',
-                    fontSize: '11px', fontWeight: '700',
-                    backgroundColor: badge.bg, color: badge.color,
-                    whiteSpace: 'nowrap'
-                  }}>{badge.label} old</span>
+                  <span style={{ flex: 1, fontSize: '13px', fontWeight: 600, color: '#1e293b' }}>{task.name}</span>
+                  <span style={{ padding: '2px 8px', borderRadius: '12px', fontSize: '11px', fontWeight: 700, backgroundColor: badge.bg, color: badge.color, whiteSpace: 'nowrap' }}>
+                    {badge.label} old
+                  </span>
                   {(task.postpone_count || 0) > 0 && (
-                    <span style={{
-                      padding: '2px 8px', borderRadius: '12px',
-                      fontSize: '11px', fontWeight: '600',
-                      backgroundColor: '#f3e8ff', color: '#7c3aed',
-                      whiteSpace: 'nowrap'
-                    }}>↩ {task.postpone_count}×</span>
+                    <span style={{ padding: '2px 8px', borderRadius: '12px', fontSize: '11px', fontWeight: 600, backgroundColor: '#f3e8ff', color: '#7c3aed', whiteSpace: 'nowrap' }}>
+                      ↩ {task.postpone_count}×
+                    </span>
                   )}
                 </div>
               );
@@ -948,97 +662,27 @@ export default function UpcomingTasks() {
         </div>
       )}
 
-      {/* Empty State */}
-      {totalTasks === 0 && (
-        <div style={{
-          padding: '40px',
-          textAlign: 'center',
-          backgroundColor: '#f9fafb',
-          borderRadius: '8px',
-          border: '2px dashed #d1d5db'
-        }}>
+      {shownTasks === 0 && (
+        <div style={{ padding: '40px', textAlign: 'center', backgroundColor: '#f9fafb', borderRadius: '8px', border: '2px dashed #d1d5db' }}>
           <div style={{ fontSize: '48px', marginBottom: '16px' }}>🎉</div>
-          <h3 style={{ margin: '0 0 8px 0', fontSize: '18px', fontWeight: '600', color: '#374151' }}>
-            No Upcoming Tasks
-          </h3>
+          <h3 style={{ margin: '0 0 8px 0', fontSize: '18px', fontWeight: 600, color: '#374151' }}>No Upcoming Tasks</h3>
           <p style={{ margin: 0, fontSize: '14px', color: '#6b7280' }}>
-            All caught up! No tasks scheduled for this period.
+            {ageFilter ? 'No tasks match this age filter.' : 'All caught up! No dated tasks are waiting.'}
           </p>
         </div>
       )}
 
-      {/* Render tasks by type (matching Today's tab) */}
-      {data.project_tasks.length > 0 && renderTaskTable(
-        'project-tasks',
-        '📋 Project Tasks',
-        data.project_tasks,
-        '📋',
-        '#3b82f6',
-        'project'
-      )}
-      
-      {data.goal_tasks.length > 0 && renderTaskTable(
-        'goal-tasks',
-        '🎯 Goal Tasks',
-        data.goal_tasks,
-        '🎯',
-        '#8b5cf6',
-        'goal'
-      )}
-      
-      {data.important_tasks.length > 0 && renderTaskTable(
-        'important-tasks',
-        '⭐ Important Tasks',
-        data.important_tasks,
-        '⭐',
-        '#f59e0b',
-        'important'
-      )}
-      
-      {data.misc_tasks.length > 0 && renderTaskTable(
-        'misc-tasks',
-        '📁 Misc Tasks',
-        data.misc_tasks,
-        '📁',
-        '#10b981',
-        'misc'
-      )}
+      {buckets.map(renderSection)}
 
-      {data.dream_tasks && data.dream_tasks.length > 0 && renderTaskTable(
-        'dream-tasks',
-        '💭 Dream Tasks',
-        data.dream_tasks,
-        '💭',
-        '#ec4899',
-        'dream'
-      )}
-
-      {/* ===== SUB-TASK CREATION MODAL ===== */}
       {subtaskModal.visible && (
-        <div style={{
-          position: 'fixed', inset: 0,
-          backgroundColor: 'rgba(0,0,0,0.5)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          zIndex: 1000
-        }}>
-          <div style={{
-            backgroundColor: '#fff',
-            borderRadius: '12px',
-            padding: '28px',
-            width: '440px',
-            maxWidth: '95vw',
-            boxShadow: '0 20px 60px rgba(0,0,0,0.2)'
-          }}>
-            <h3 style={{ margin: '0 0 8px 0', fontSize: '18px', color: '#1e293b', fontWeight: '700' }}>
-              🔀 Break it Down
-            </h3>
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+          <div style={{ backgroundColor: '#fff', borderRadius: '12px', padding: '28px', width: '440px', maxWidth: '95vw', boxShadow: '0 20px 60px rgba(0,0,0,0.2)' }}>
+            <h3 style={{ margin: '0 0 8px 0', fontSize: '18px', color: '#1e293b', fontWeight: 700 }}>🔀 Break it Down</h3>
             <p style={{ margin: '0 0 16px 0', fontSize: '13px', color: '#64748b' }}>
               <strong>"{subtaskModal.parentTaskName}"</strong> has been postponed multiple times.
               Creating a focused sub-task can help you make progress!
             </p>
-            <label style={{ fontSize: '13px', fontWeight: '600', color: '#374151', display: 'block', marginBottom: '6px' }}>
-              Sub-task name
-            </label>
+            <label style={{ fontSize: '13px', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '6px' }}>Sub-task name</label>
             <input
               type="text"
               value={subtaskName}
@@ -1046,16 +690,7 @@ export default function UpcomingTasks() {
               onKeyDown={(e) => e.key === 'Enter' && handleCreateSubtask()}
               placeholder="e.g. 'Research options for first 30 minutes'"
               autoFocus
-              style={{
-                width: '100%',
-                padding: '10px 12px',
-                fontSize: '14px',
-                border: '2px solid #e2e8f0',
-                borderRadius: '8px',
-                outline: 'none',
-                boxSizing: 'border-box',
-                marginBottom: '20px'
-              }}
+              style={{ width: '100%', padding: '10px 12px', fontSize: '14px', border: '2px solid #e2e8f0', borderRadius: '8px', outline: 'none', boxSizing: 'border-box', marginBottom: '20px' }}
             />
             <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
               <button
@@ -1063,12 +698,7 @@ export default function UpcomingTasks() {
                   setSubtaskModal({ visible: false, parentTaskId: null, parentTaskName: '' });
                   setSubtaskName('');
                 }}
-                style={{
-                  padding: '8px 18px', fontSize: '13px',
-                  backgroundColor: '#f1f5f9', color: '#374151',
-                  border: '1px solid #e2e8f0', borderRadius: '8px',
-                  cursor: 'pointer', fontWeight: '600'
-                }}
+                style={{ padding: '8px 18px', fontSize: '13px', backgroundColor: '#f1f5f9', color: '#374151', border: '1px solid #e2e8f0', borderRadius: '8px', cursor: 'pointer', fontWeight: 600 }}
               >
                 Cancel
               </button>
@@ -1078,10 +708,8 @@ export default function UpcomingTasks() {
                 style={{
                   padding: '8px 18px', fontSize: '13px',
                   backgroundColor: subtaskName.trim() ? '#7c3aed' : '#c4b5fd',
-                  color: 'white',
-                  border: 'none', borderRadius: '8px',
-                  cursor: subtaskName.trim() ? 'pointer' : 'not-allowed',
-                  fontWeight: '600'
+                  color: 'white', border: 'none', borderRadius: '8px',
+                  cursor: subtaskName.trim() ? 'pointer' : 'not-allowed', fontWeight: 600
                 }}
               >
                 ✨ Create Sub-task
