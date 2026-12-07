@@ -478,7 +478,7 @@ export default function UpcomingTasks() {
                                 if (target) updateDueDate(task, target.date);
                               }}
                               title="Move to another section (sets the due date to the last day of it)"
-                              style={{ padding: '3px 4px', fontSize: '11px', border: '1px solid #cbd5e1', borderRadius: '4px', backgroundColor: '#fff', color: '#334155', cursor: 'pointer' }}
+                              style={{ width: '100px', padding: '3px 2px', fontSize: '11px', border: '1px solid #cbd5e1', borderRadius: '4px', backgroundColor: '#fff', color: '#334155', cursor: 'pointer' }}
                             >
                               <option value="">↔ Move to…</option>
                               {moveTargets.filter(m => m.key !== currentBucket).map(m => (

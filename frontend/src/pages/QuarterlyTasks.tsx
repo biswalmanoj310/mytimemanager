@@ -565,7 +565,7 @@ const QuarterlyTasks: React.FC = () => {
         })}
         <td className="col-status" style={{ minWidth: '200px', textAlign: 'center' }}>
           {!isCompleted ? (
-            <div style={{ display: 'flex', gap: '5px', justifyContent: 'center', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', flexWrap: 'nowrap', whiteSpace: 'nowrap' }}>
               {(task.follow_up_frequency === 'quarterly' || task.follow_up_frequency === 'yearly') && (
                 <button 
                   className="btn btn-sm" 
