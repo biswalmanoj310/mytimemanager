@@ -4006,6 +4006,82 @@ table.cmp-table tbody tr:last-child td {
   border-bottom: none !important;
 }
 
+/* ----- Task rows (Today tab + Upcoming): white rows, light red when overdue, light blue border, polished buttons ----- */
+table.cmp-table tr.trow {
+  background: #fff !important;
+  transition: background-color 0.12s ease;
+}
+
+table.cmp-table tr.trow:nth-child(even) {
+  background: #fafbfd !important;
+}
+
+table.cmp-table tr.trow > td {
+  padding-top: 7px !important;
+  padding-bottom: 7px !important;
+  vertical-align: middle;
+  border-bottom: 1px solid #3b82f6 !important;
+}
+
+/* first cell = task name: slightly stronger, with a light blue bar on the left edge */
+table.cmp-table tr.trow > td:first-child {
+  font-size: 14px !important;
+  font-weight: 500 !important;
+  color: #0f172a;
+  box-shadow: inset 3px 0 0 #1d4ed8;
+}
+
+table.cmp-table tr.trow:hover {
+  background: #eef4ff !important;
+}
+
+table.cmp-table tr.trow:hover > td:first-child {
+  box-shadow: inset 3px 0 0 #1e3a8a;
+}
+
+/* overdue: light red row */
+table.cmp-table tr.trow.trow--overdue,
+table.cmp-table tr.trow.trow--overdue:nth-child(even) {
+  background: #fff6f6 !important;
+}
+
+table.cmp-table tr.trow.trow--overdue:hover {
+  background: #ffeaea !important;
+}
+
+/* done: neutral grey row so finished work recedes */
+table.cmp-table tr.trow.trow--done,
+table.cmp-table tr.trow.trow--done:nth-child(even) {
+  background: #f1f5f9 !important;
+}
+
+table.cmp-table tr.trow.trow--done > td:first-child {
+  color: #64748b;
+}
+
+table.cmp-table tr.trow.trow--done:hover {
+  background: #e2e8f0 !important;
+}
+
+/* action buttons: rounded, soft shadow, small lift on hover (the expand/collapse square has its own look) */
+table.cmp-table tr.trow td button:not(.tree-toggle) {
+  border-radius: 6px !important;
+  padding: 4px 10px !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.15);
+  transition: transform 0.1s ease, box-shadow 0.1s ease, filter 0.1s ease;
+}
+
+table.cmp-table tr.trow td button:not(.tree-toggle):hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 3px 6px rgba(15, 23, 42, 0.2);
+  filter: brightness(1.06);
+}
+
+table.cmp-table tr.trow td input[type="date"] {
+  border-radius: 6px !important;
+  border-color: #93c5fd !important;
+}
+
 /* Today tab: jump links on the left, month filter on the right, one shared frame */
 .today-jump-row {
   display: flex;
@@ -4065,4 +4141,48 @@ table.cmp-table tbody tr:last-child td {
 
 .misc-compact .task-name {
   font-weight: 400;
+}
+
+/* ----- Expand / collapse square for sub-task trees ----- */
+button.tree-toggle,
+table.cmp-table td button.tree-toggle {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  padding: 0 !important;
+  border: none !important;
+  border-radius: 5px !important;
+  background: #4f46e5;
+  color: #fff;
+  font-size: 9px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+  transition: background-color 0.12s ease, transform 0.1s ease;
+}
+
+button.tree-toggle:hover {
+  background: #4338ca;
+  transform: scale(1.08);
+}
+
+button.tree-toggle:focus {
+  outline: none;
+}
+
+button.tree-toggle:focus-visible {
+  outline: 2px solid #a5b4fc;
+  outline-offset: 1px;
+}
+
+button.tree-toggle.tree-toggle--collapsed {
+  background: #f59e0b;
+}
+
+button.tree-toggle.tree-toggle--collapsed:hover {
+  background: #d97706;
 }

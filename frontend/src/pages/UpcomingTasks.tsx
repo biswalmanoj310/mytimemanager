@@ -2,7 +2,7 @@
  * Upcoming Tasks Tab — agenda view
  * One flat list of every dated, open one-off task (project, goal, misc, important), grouped by when it is due:
  * Overdue → Today → Tomorrow → This Week → Next Week → This Month → Next Month → This Year → Next Year.
- * Each task appears in exactly one section; "Move to" changes its due date so it lands in another section.
+ * Each task appears in exactly one section; change its Target Date to move it to another section.
  * Excludes repeating tasks (daily/weekly/monthly/quarterly/yearly), dream tasks, habits, and challenges
  */
 
@@ -12,7 +12,11 @@ import { api } from '../services/api';
 import { useTaskContext } from '../contexts/TaskContext';
 import DeferredDateInput from '../components/DeferredDateInput';
 import RowOrderResetButton from '../components/RowOrderResetButton';
+import QuickAddSubtask from '../components/QuickAddSubtask';
+import { TreeName } from '../components/TaskTreeCells';
 import { useCustomRowOrder } from '../hooks/useCustomRowOrder';
+import { buildTaskTree, hideCollapsed } from '../utils/taskTree';
+import { useCollapsedRows } from '../hooks/useCollapsedRows';
 
 type TaskKind = 'project' | 'goal' | 'misc' | 'important';
 type TaskSource = 'task' | 'project_task' | 'misc_item';
@@ -35,6 +39,9 @@ interface UpcomingTask {
   created_at?: string;
   days_old: number;
   postpone_count: number;
+  parent_task_id?: number | null;
+  ancestor_names?: string[];
+  open_subtask_count?: number;
 }
 
 interface AgeDistribution {
@@ -64,11 +71,13 @@ interface BucketDef {
   end: string | null; // last day (YYYY-MM-DD) that belongs to the bucket; null = no upper bound
 }
 
-const KIND_META: Record<TaskKind, { icon: string; label: string; bg: string; color: string }> = {
+// "important" is the Important-tab (one-time) task; a one-off task made on the Today tab arrives with the same kind but frequency 'today'
+const KIND_META: Record<TaskKind | 'today', { icon: string; label: string; bg: string; color: string }> = {
   project:   { icon: '📂', label: 'Project',   bg: '#dbeafe', color: '#1d4ed8' },
   goal:      { icon: '🎯', label: 'Goal',      bg: '#ede9fe', color: '#6d28d9' },
   misc:      { icon: '📁', label: 'Misc',      bg: '#d1fae5', color: '#047857' },
   important: { icon: '⭐', label: 'Important', bg: '#fef3c7', color: '#b45309' },
+  today:     { icon: '📍', label: 'Today',     bg: '#e0f2fe', color: '#0369a1' },
 };
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -128,6 +137,7 @@ type AgendaRow = UpcomingTask & { uid: string };
 export default function UpcomingTasks() {
   const { refreshAll } = useTaskContext();
   const rowOrder = useCustomRowOrder('upcoming:agenda');
+  const treeCollapse = useCollapsedRows('upcoming');
   const [data, setData] = useState<UpcomingResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [editingUid, setEditingUid] = useState<string | null>(null);
@@ -136,12 +146,9 @@ export default function UpcomingTasks() {
   const [collapsed, setCollapsed] = useState<Set<BucketKey>>(new Set());
   const [ageFilter, setAgeFilter] = useState<string | null>(null);
   const [showLongestWaiting, setShowLongestWaiting] = useState(false);
-  const [subtaskModal, setSubtaskModal] = useState<{
-    visible: boolean;
-    parentTaskId: number | null;
-    parentTaskName: string;
-  }>({ visible: false, parentTaskId: null, parentTaskName: '' });
-  const [subtaskName, setSubtaskName] = useState('');
+  const [subtaskParent, setSubtaskParent] = useState<any | null>(null);
+  const [subtaskDefaultDate, setSubtaskDefaultDate] = useState('');
+  const [subtaskAnchor, setSubtaskAnchor] = useState<DOMRect | null>(null);
 
   useEffect(() => {
     loadData();
@@ -183,15 +190,6 @@ export default function UpcomingTasks() {
     }
     return map;
   }, [data, buckets, ageFilter]);
-
-  // Moving a task sets its due date to the last day of the target section. A section is only offered
-  // when that day really falls inside it (e.g. no "This Week" on a Saturday, as today/tomorrow come first).
-  const moveTargets = useMemo(
-    () => buckets
-      .filter(b => b.key !== 'overdue' && b.key !== 'later' && b.end && bucketOf(b.end, buckets) === b.key)
-      .map(b => ({ key: b.key, label: b.label, icon: b.icon, date: b.end as string })),
-    [buckets]
-  );
 
   const toggleSection = (key: BucketKey) => {
     setCollapsed(prev => {
@@ -264,27 +262,22 @@ export default function UpcomingTasks() {
     }
   };
 
-  const handleCreateSubtask = async () => {
-    if (!subtaskName.trim() || !subtaskModal.parentTaskId) return;
+  const openSubtaskPopup = async (row: AgendaRow, anchor: DOMRect) => {
     try {
-      // Clone pillar/category from the parent
-      const parent = await api.get<any>(`/api/tasks/${subtaskModal.parentTaskId}`);
-      await api.post('/api/tasks/', {
-        name: subtaskName.trim(),
-        pillar_id: parent.pillar_id,
-        category_id: parent.category_id,
-        follow_up_frequency: parent.follow_up_frequency || 'one_time',
-        allocated_minutes: 30,
-        parent_task_id: subtaskModal.parentTaskId
-      });
-      setSubtaskModal({ visible: false, parentTaskId: null, parentTaskName: '' });
-      setSubtaskName('');
-      await loadData();
-      await refreshAll();
+      // The popup copies pillar/category from the parent, which the agenda rows don't carry
+      const parent = await api.get<any>(`/api/tasks/${row.id}`);
+      setSubtaskDefaultDate(dueYmd(row));
+      setSubtaskAnchor(anchor);
+      setSubtaskParent(parent);
     } catch (err) {
-      console.error('Error creating sub-task:', err);
-      alert('Failed to create sub-task');
+      console.error('Error loading parent task:', err);
+      alert('Failed to open the sub-task form');
     }
+  };
+
+  const closeSubtaskPopup = () => {
+    setSubtaskParent(null);
+    setSubtaskAnchor(null);
   };
 
   const getAgeBadgeStyle = (daysOld: number): { label: string; bg: string; color: string } => {
@@ -294,13 +287,6 @@ export default function UpcomingTasks() {
     if (daysOld <= 60) return { label: `${daysOld}d`, bg: '#ffedd5', color: '#c2410c' };
     if (daysOld <= 90) return { label: `${daysOld}d`, bg: '#fee2e2', color: '#b91c1c' };
     return { label: `${daysOld}d`, bg: '#fce7f3', color: '#be185d' };
-  };
-
-  const getAgeRowBg = (daysOld: number, isOverdue: boolean): string => {
-    if (isOverdue) return '#fef2f2';
-    if (daysOld > 90) return '#fff0f5';
-    if (daysOld > 60) return '#fff7f0';
-    return '#fff';
   };
 
   const actionButton = (bg: string): CSSProperties => ({
@@ -324,6 +310,19 @@ export default function UpcomingTasks() {
       bucket.key
     );
     const visibleIds = sorted.map(r => ({ id: r.uid }));
+    // Nest a sub-task under its parent when both land in this section; otherwise the row shows a breadcrumb instead
+    const indexByUid = new Map(sorted.map((r, i) => [r.uid, i]));
+    const treeRows = hideCollapsed(
+      buildTaskTree(
+        sorted.map((row, i) => ({
+          id: i,
+          name: row.name,
+          parent_task_id: row.parent_task_id != null ? indexByUid.get(`${row.source}:${row.parent_task_id}`) ?? null : null,
+          row
+        }))
+      ),
+      r => treeCollapse.isCollapsed(r.task?.row.uid ?? '')
+    );
     const isOpen = !collapsed.has(bucket.key);
     const isOverdueSection = bucket.key === 'overdue';
     const subtitle =
@@ -374,27 +373,26 @@ export default function UpcomingTasks() {
                   <th style={thStyle('220px')}>Type / Category</th>
                   <th style={thStyle('140px', 'center')}>Target Date</th>
                   <th style={thStyle('64px', 'center')}>Age</th>
-                  <th style={thStyle('250px', 'center', true)}>Action</th>
+                  <th style={thStyle('190px', 'center', true)}>Action</th>
                 </tr>
               </thead>
               <tbody>
-                {sorted.map(task => {
+                {treeRows.map(treeRow => {
+                  if (!treeRow.task) return null;
+                  const task = treeRow.task.row;
+                  const hasOpenSubtasks = (task.open_subtask_count ?? 0) > 0;
+                  const outsideParents = treeRow.depth === 0 ? task.ancestor_names ?? [] : [];
                   const isOverdue = isOverdueSection;
                   const isEditing = editingUid === task.uid;
                   const daysOld = task.days_old || 0;
-                  const rowBg = getAgeRowBg(daysOld, isOverdue);
-                  const rowHover = isOverdue ? '#fee2e2' : daysOld > 90 ? '#ffe4ef' : '#f1f5f9';
                   const ageBadge = getAgeBadgeStyle(daysOld);
-                  const kind = KIND_META[task.kind];
+                  const kind = KIND_META[task.kind === 'important' && task.frequency === 'today' ? 'today' : task.kind];
                   const detail = detailOf(task);
-                  const currentBucket = bucket.key;
 
                   return (
                     <tr
                       key={task.uid}
-                      style={{ borderBottom: '1px solid #e2e8f0', backgroundColor: rowBg, transition: 'background-color 0.15s ease' }}
-                      onMouseEnter={(e) => e.currentTarget.style.backgroundColor = rowHover}
-                      onMouseLeave={(e) => e.currentTarget.style.backgroundColor = rowBg}
+                      className={`trow${isOverdue ? ' trow--overdue' : ''}`}
                       {...rowOrder.rowProps(task.uid, visibleIds, bucket.key)}
                     >
                       <td style={{ padding: '8px 12px', fontSize: '14px', fontWeight: 600, color: '#1e293b', borderRight: '1px solid #e2e8f0', background: 'inherit' }}>
@@ -408,7 +406,21 @@ export default function UpcomingTasks() {
                           />
                         ) : (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                            <span>{task.name}</span>
+                            {outsideParents.length > 0 && (
+                              <span
+                                title="This is a sub-task; its parent task is due in a different section or has no date"
+                                style={{ fontSize: '11px', color: '#94a3b8', fontWeight: 400 }}
+                              >
+                                ↳ {outsideParents.join(' › ')}
+                              </span>
+                            )}
+                            <TreeName
+                              depth={treeRow.depth}
+                              openChildren={task.open_subtask_count ?? 0}
+                              toggle={treeCollapse.toggleFor(task.uid, treeRow.childCount)}
+                            >
+                              {task.name}
+                            </TreeName>
                             {(task.postpone_count || 0) > 0 && (
                               <span style={{ fontSize: '10px', color: task.postpone_count >= 3 ? '#be185d' : '#6b7280', fontWeight: 'normal' }}>
                                 {task.postpone_count >= 3
@@ -471,30 +483,27 @@ export default function UpcomingTasks() {
                           </div>
                         ) : (
                           <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', alignItems: 'center' }}>
-                            <select
-                              value=""
-                              onChange={(e) => {
-                                const target = moveTargets.find(m => m.key === e.target.value);
-                                if (target) updateDueDate(task, target.date);
-                              }}
-                              title="Move to another section (sets the due date to the last day of it)"
-                              style={{ width: '100px', padding: '3px 2px', fontSize: '11px', border: '1px solid #cbd5e1', borderRadius: '4px', backgroundColor: '#fff', color: '#334155', cursor: 'pointer' }}
-                            >
-                              <option value="">↔ Move to…</option>
-                              {moveTargets.filter(m => m.key !== currentBucket).map(m => (
-                                <option key={m.key} value={m.key}>{m.icon} {m.label} · {formatDay(m.date)}</option>
-                              ))}
-                            </select>
                             <button onClick={() => handleEditTask(task)} style={actionButton('#3b82f6')} title="Edit task name and date">✏️</button>
-                            <button onClick={() => handleCompleteTask(task)} style={actionButton('#10b981')} title="Mark as complete">✅</button>
+                            <button
+                              onClick={() => handleCompleteTask(task)}
+                              disabled={hasOpenSubtasks}
+                              style={{ ...actionButton('#10b981'), opacity: hasOpenSubtasks ? 0.45 : 1, cursor: hasOpenSubtasks ? 'not-allowed' : 'pointer' }}
+                              title={hasOpenSubtasks ? `Complete the ${task.open_subtask_count} open sub-task${task.open_subtask_count === 1 ? '' : 's'} first` : 'Mark as complete'}
+                            >
+                              ✅
+                            </button>
                             <button onClick={() => handleDeleteTask(task)} style={actionButton('#ef4444')} title="Delete task">🗑️</button>
-                            {task.postpone_count >= 3 && task.source === 'task' && (
+                            {task.source === 'task' && (
                               <button
-                                onClick={() => setSubtaskModal({ visible: true, parentTaskId: task.id, parentTaskName: task.name })}
+                                onClick={(e) => openSubtaskPopup(task, e.currentTarget.getBoundingClientRect())}
                                 style={actionButton('#7c3aed')}
-                                title="This task has been postponed 3+ times. Break it into smaller sub-tasks!"
+                                title={task.postpone_count >= 3
+                                  ? 'Postponed 3+ times — break it into smaller sub-tasks!'
+                                  : 'Add a sub-task'}
                               >
-                                🔀
+                                {task.postpone_count >= 3
+                                  ? '🔀'
+                                  : <span style={{ color: '#fff', fontSize: '15px', fontWeight: 800, lineHeight: 1 }}>+</span>}
                               </button>
                             )}
                           </div>
@@ -674,50 +683,18 @@ export default function UpcomingTasks() {
 
       {buckets.map(renderSection)}
 
-      {subtaskModal.visible && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
-          <div style={{ backgroundColor: '#fff', borderRadius: '12px', padding: '28px', width: '440px', maxWidth: '95vw', boxShadow: '0 20px 60px rgba(0,0,0,0.2)' }}>
-            <h3 style={{ margin: '0 0 8px 0', fontSize: '18px', color: '#1e293b', fontWeight: 700 }}>🔀 Break it Down</h3>
-            <p style={{ margin: '0 0 16px 0', fontSize: '13px', color: '#64748b' }}>
-              <strong>"{subtaskModal.parentTaskName}"</strong> has been postponed multiple times.
-              Creating a focused sub-task can help you make progress!
-            </p>
-            <label style={{ fontSize: '13px', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '6px' }}>Sub-task name</label>
-            <input
-              type="text"
-              value={subtaskName}
-              onChange={(e) => setSubtaskName(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleCreateSubtask()}
-              placeholder="e.g. 'Research options for first 30 minutes'"
-              autoFocus
-              style={{ width: '100%', padding: '10px 12px', fontSize: '14px', border: '2px solid #e2e8f0', borderRadius: '8px', outline: 'none', boxSizing: 'border-box', marginBottom: '20px' }}
-            />
-            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-              <button
-                onClick={() => {
-                  setSubtaskModal({ visible: false, parentTaskId: null, parentTaskName: '' });
-                  setSubtaskName('');
-                }}
-                style={{ padding: '8px 18px', fontSize: '13px', backgroundColor: '#f1f5f9', color: '#374151', border: '1px solid #e2e8f0', borderRadius: '8px', cursor: 'pointer', fontWeight: 600 }}
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleCreateSubtask}
-                disabled={!subtaskName.trim()}
-                style={{
-                  padding: '8px 18px', fontSize: '13px',
-                  backgroundColor: subtaskName.trim() ? '#7c3aed' : '#c4b5fd',
-                  color: 'white', border: 'none', borderRadius: '8px',
-                  cursor: subtaskName.trim() ? 'pointer' : 'not-allowed', fontWeight: 600
-                }}
-              >
-                ✨ Create Sub-task
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <QuickAddSubtask
+        parentTask={subtaskParent}
+        isOpen={subtaskParent !== null}
+        anchorRect={subtaskAnchor}
+        defaultDueDate={subtaskDefaultDate}
+        onClose={closeSubtaskPopup}
+        onSuccess={async () => {
+          closeSubtaskPopup();
+          await loadData();
+          await refreshAll();
+        }}
+      />
     </div>
   );
 }

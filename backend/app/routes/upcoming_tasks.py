@@ -6,7 +6,7 @@ Excludes daily tasks, habits, and challenges
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, or_, func
 from datetime import date, datetime, timedelta
 from typing import List, Optional
 from collections import defaultdict
@@ -45,6 +45,49 @@ def _age_bucket(days: int) -> str:
     if days <= 90:
         return "le90"
     return "gt90"
+
+
+_SOURCE_MODELS = {"task": Task, "project_task": ProjectTask, "misc_item": MiscTaskItem}
+
+
+def _add_hierarchy(db: Session, items: list) -> None:
+    """Add parent_task_id, ancestor_names (root → direct parent) and open_subtask_count to agenda items.
+
+    Sub-tasks live in the same table as their parent, so ids are only unique per source.
+    """
+    for source, model in _SOURCE_MODELS.items():
+        group = [item for item in items if item["source"] == source]
+        if not group:
+            continue
+
+        # id -> (name, parent_id) for every task and ancestor we touch, fetched one level at a time
+        nodes = {}
+        wanted = {item["id"] for item in group}
+        while wanted:
+            rows = db.query(model.id, model.name, model.parent_task_id).filter(model.id.in_(wanted)).all()
+            for row in rows:
+                nodes[row.id] = (row.name, row.parent_task_id)
+            wanted = {row.parent_task_id for row in rows if row.parent_task_id is not None} - set(nodes)
+
+        open_filters = [model.parent_task_id.in_([item["id"] for item in group]), model.is_completed == False]
+        if model is Task:
+            open_filters.append(Task.is_active == True)
+        open_counts = dict(
+            db.query(model.parent_task_id, func.count(model.id)).filter(*open_filters).group_by(model.parent_task_id).all()
+        )
+
+        for item in group:
+            ancestors = []
+            seen = {item["id"]}
+            parent_id = nodes.get(item["id"], (None, None))[1]
+            while parent_id is not None and parent_id not in seen and parent_id in nodes:
+                seen.add(parent_id)
+                name, next_parent = nodes[parent_id]
+                ancestors.append(name)
+                parent_id = next_parent
+            item["parent_task_id"] = nodes.get(item["id"], (None, None))[1]
+            item["ancestor_names"] = list(reversed(ancestors))
+            item["open_subtask_count"] = open_counts.get(item["id"], 0)
 
 
 @router.get("/")
@@ -377,6 +420,7 @@ def get_upcoming_tasks(
                 seen.add(key)
                 flat.append(item)
         flat.sort(key=lambda t: (t["due_date"] or "", t["name"].lower()))
+        _add_hierarchy(db, flat)
         result["tasks"] = flat
         result["age_distribution"] = {k: 0 for k in result["age_distribution"]}
         for item in flat:

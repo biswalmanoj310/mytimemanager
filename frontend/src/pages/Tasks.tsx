@@ -20,6 +20,10 @@ import ImportantTasks from './ImportantTasks';
 import UpcomingTasks from './UpcomingTasks';
 import QuickAddTask from '../components/QuickAddTask';
 import QuickAddSubtask from '../components/QuickAddSubtask';
+import { TreeName, ContextRow } from '../components/TaskTreeCells';
+import { PillarChip, DueChip } from '../components/TaskChips';
+import { buildTaskTree, countOpenChildren, hideCollapsed } from '../utils/taskTree';
+import { useCollapsedRows } from '../hooks/useCollapsedRows';
 import { useUserPreferencesContext } from '../contexts/UserPreferencesContext';
 import { useCustomRowOrder } from '../hooks/useCustomRowOrder';
 import RowOrderResetButton from '../components/RowOrderResetButton';
@@ -455,6 +459,9 @@ export default function Tasks() {
   const [showAddMiscTaskModal, setShowAddMiscTaskModal] = useState(false);
   const [editingMiscTask, setEditingMiscTask] = useState<ProjectTaskData | null>(null);
   const [subtaskAnchorRect, setSubtaskAnchorRect] = useState<DOMRect | null>(null);
+  // Sub-task popup opened from a "Today's Only" row
+  const [todaySubtaskParent, setTodaySubtaskParent] = useState<Task | null>(null);
+  const [todaySubtaskAnchor, setTodaySubtaskAnchor] = useState<DOMRect | null>(null);
   const [showCompletedMiscTasks, setShowCompletedMiscTasks] = useState(false);
   const [showCompletedDailyTasks, setShowCompletedDailyTasks] = useState(true); // Default to expanded
   const [showMiscMonthlyPanel, setShowMiscMonthlyPanel] = useState(() => localStorage.getItem('showMiscMonthlyPanel') === 'true'); // Collapsed by default
@@ -2061,6 +2068,7 @@ export default function Tasks() {
 
   // Drag-to-reorder rows; falls back to the default pillar → category order until the user drags
   const rowOrder = useCustomRowOrder(`tasks:${activeTab}`);
+  const treeCollapse = useCollapsedRows('tasks');
   const projectRowOrder = useCustomRowOrder('projects:list');
   const habitRowOrder = useCustomRowOrder('habits:list');
 
@@ -4168,6 +4176,15 @@ export default function Tasks() {
   };
 
   const handleToggleTaskCompletion = async (taskId: number, currentStatus: boolean, taskType: 'task' | 'project' | 'goal' = 'task') => {
+    if (!currentStatus && taskType !== 'goal') {
+      const open = taskType === 'project'
+        ? countOpenChildren(taskId, projectTasks)
+        : countOpenChildren(taskId, tasks);
+      if (open > 0) {
+        alert(`Cannot complete this task: ${open} sub-task${open === 1 ? ' is' : 's are'} still open. Complete them first.`);
+        return;
+      }
+    }
     try {
       // Save scroll position
       const scrollY = window.scrollY;
@@ -17326,7 +17343,17 @@ export default function Tasks() {
                       </tr>
                     </thead>
                     <tbody>
-                      {rowOrder.applyOrder([...todaysOnlyTasks].sort(sortByHierarchy), 'todaysOnly').map((task, _i, visibleRows) => {
+                      {(() => {
+                        const treeRows = hideCollapsed(
+                          buildTaskTree(rowOrder.applyOrder([...todaysOnlyTasks].sort(sortByHierarchy), 'todaysOnly'), tasks),
+                          r => treeCollapse.isCollapsed(`todaysOnly:${r.id}`)
+                        );
+                        const visibleRows = treeRows.flatMap(r => (r.task ? [r.task] : []));
+                        return treeRows.map(row => {
+                        const toggle = treeCollapse.toggleFor(`todaysOnly:${row.id}`, row.childCount);
+                        if (!row.task) return <ContextRow key={`ctx-${row.id}`} depth={row.depth} name={row.name} colSpan={5} toggle={toggle} />;
+                        const task = row.task;
+                        const hasOpenSubtasks = row.openChildren > 0;
                         const isCompleted = task.is_completed;
                         const baseBackgroundColor = isCompleted ? '#d1fae5' : '#fff'; // Green for completed, white for active
                         const hoverBackgroundColor = isCompleted ? '#a7f3d0' : '#f1f5f9';
@@ -17334,6 +17361,7 @@ export default function Tasks() {
                         return (
                         <tr 
                           key={task.id}
+                          className={`trow${isCompleted ? ' trow--done' : task.due_date && task.due_date.split('T')[0] < formatDateForInput(new Date()) ? ' trow--overdue' : ''}`}
                           {...rowOrder.rowProps(task.id, visibleRows, 'todaysOnly')}
                           style={{
                             borderBottom: '1px solid #e2e8f0',
@@ -17353,10 +17381,10 @@ export default function Tasks() {
                             overflowWrap: 'anywhere',
                             textDecoration: isCompleted ? 'line-through' : 'none'
                           }}>
-                            {task.name}
+                            <TreeName depth={row.depth} openChildren={row.openChildren} toggle={toggle}>{task.name}</TreeName>
                           </td>
                           <td style={{ padding: '4px 10px', fontSize: '13px', color: '#64748b', borderRight: '2px solid #3b82f6', background: 'inherit' }}>
-                            {task.pillar_name} - {task.category_name}
+                            <PillarChip pillar={task.pillar_name} category={task.category_name} />
                           </td>
                           <td style={{ padding: '4px 10px', textAlign: 'center', fontSize: '13px', color: '#64748b', borderRight: '2px solid #3b82f6', background: 'inherit' }}>
                             {task.allocated_minutes || 0}
@@ -17382,6 +17410,7 @@ export default function Tasks() {
                               }}
                               title="Click to change due date"
                             />
+                            {!isCompleted && <div style={{ marginTop: '2px' }}><DueChip dueDate={task.due_date} /></div>}
                           </td>
                           <td style={{ padding: '3px 8px', textAlign: 'center', background: 'inherit' }}>
                             <div style={{ display: 'flex', gap: '4px', justifyContent: 'center' }}>
@@ -17418,7 +17447,27 @@ export default function Tasks() {
                                 Edit
                               </button>
                               <button
+                                onClick={(e) => {
+                                  setTodaySubtaskAnchor(e.currentTarget.getBoundingClientRect());
+                                  setTodaySubtaskParent(task);
+                                }}
+                                title="Add a sub-task — e.g. a smaller step to finish what you couldn't"
+                                style={{
+                                  padding: '4px 8px',
+                                  fontSize: '11px',
+                                  backgroundColor: '#7c3aed',
+                                  color: 'white',
+                                  border: 'none',
+                                  borderRadius: '4px',
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                <span style={{ fontWeight: 800, fontSize: '13px' }}>+</span> Sub
+                              </button>
+                              <button
                                 onClick={() => handleToggleTaskCompletion(task.id, task.is_completed)}
+                                disabled={!isCompleted && hasOpenSubtasks}
+                                title={!isCompleted && hasOpenSubtasks ? `Complete the ${row.openChildren} open sub-task${row.openChildren === 1 ? '' : 's'} first` : undefined}
                                 style={{
                                   padding: '4px 10px',
                                   fontSize: '11px',
@@ -17426,7 +17475,8 @@ export default function Tasks() {
                                   color: 'white',
                                   border: 'none',
                                   borderRadius: '4px',
-                                  cursor: 'pointer',
+                                  cursor: !isCompleted && hasOpenSubtasks ? 'not-allowed' : 'pointer',
+                                  opacity: !isCompleted && hasOpenSubtasks ? 0.45 : 1,
                                   fontWeight: '600'
                                 }}
                               >
@@ -17434,7 +17484,11 @@ export default function Tasks() {
                               </button>
                               <button
                                 onClick={async () => {
-                                  if (confirm('Are you sure you want to delete this task?')) {
+                                  const subCount = tasks.filter(t => t.parent_task_id === task.id).length;
+                                  const message = subCount > 0
+                                    ? `Delete this task and its ${subCount} sub-task${subCount === 1 ? '' : 's'}?`
+                                    : 'Are you sure you want to delete this task?';
+                                  if (confirm(message)) {
                                     try {
                                       await api.delete(`/api/tasks/${task.id}`);
                                       const freshTasks = await loadTasks();
@@ -17461,7 +17515,8 @@ export default function Tasks() {
                           </td>
                         </tr>
                         );
-                      })}
+                        });
+                        })()}
                     </tbody>
                   </table>
                 </div>
@@ -17546,7 +17601,17 @@ export default function Tasks() {
                       </tr>
                     </thead>
                     <tbody>
-                      {rowOrder.applyOrder([...filteredTasks].sort(sortByHierarchy), 'project').map((task, _i, visibleRows) => {
+                      {(() => {
+                        const treeRows = hideCollapsed(
+                          buildTaskTree(rowOrder.applyOrder([...filteredTasks].sort(sortByHierarchy), 'project'), projectTasks),
+                          r => treeCollapse.isCollapsed(`project:${r.id}`)
+                        );
+                        const visibleRows = treeRows.flatMap(r => (r.task ? [r.task] : []));
+                        return treeRows.map(row => {
+                        const toggle = treeCollapse.toggleFor(`project:${row.id}`, row.childCount);
+                        if (!row.task) return <ContextRow key={`ctx-${row.id}`} depth={row.depth} name={row.name} colSpan={4} toggle={toggle} />;
+                        const task = row.task;
+                        const hasOpenSubtasks = row.openChildren > 0;
                         const dueDateClass = getDueDateColorClass(task.due_date);
                         const isOverdue = dueDateClass.includes('overdue'); // Only 'overdue', not 'urgent'
                         const isCompleted = task.is_completed;
@@ -17556,6 +17621,7 @@ export default function Tasks() {
                         return (
                           <tr 
                             key={task.id}
+                            className={`trow${isCompleted ? ' trow--done' : isOverdue ? ' trow--overdue' : ''}`}
                             {...rowOrder.rowProps(task.id, visibleRows, 'project')}
                             style={{
                               borderBottom: '1px solid #e2e8f0',
@@ -17566,7 +17632,7 @@ export default function Tasks() {
                             onMouseLeave={(e) => e.currentTarget.style.backgroundColor = rowBgColor}
                           >
                             <td style={{ padding: '12px', fontSize: '14px', fontWeight: '600', color: '#1e293b', borderRight: '2px solid #3b82f6', background: 'inherit', textDecoration: task.is_completed ? 'line-through' : 'none' }}>
-                              {task.name}
+                              <TreeName depth={row.depth} openChildren={row.openChildren} toggle={toggle}>{task.name}</TreeName>
                             </td>
                             <td style={{ padding: '12px', fontSize: '13px', color: '#64748b', borderRight: '2px solid #3b82f6', background: 'inherit' }}>
                               📂 {task.project_name || `Project #${task.project_id}`}
@@ -17587,6 +17653,7 @@ export default function Tasks() {
                                 }}
                                 title="Click to change due date"
                               />
+                              {!isCompleted && <div style={{ marginTop: '2px' }}><DueChip dueDate={task.due_date} /></div>}
                             </td>
                             <td style={{ padding: '8px', textAlign: 'center', background: 'inherit' }}>
                               <div style={{ display: 'flex', gap: '4px', justifyContent: 'center' }}>
@@ -17639,6 +17706,8 @@ export default function Tasks() {
                                 </button>
                                 <button
                                   onClick={() => handleToggleTaskCompletion(task.id, task.is_completed, 'project')}
+                                  disabled={hasOpenSubtasks}
+                                  title={hasOpenSubtasks ? `Complete the ${row.openChildren} open sub-task${row.openChildren === 1 ? '' : 's'} first` : undefined}
                                   style={{
                                     padding: '4px 10px',
                                     fontSize: '11px',
@@ -17646,7 +17715,8 @@ export default function Tasks() {
                                     color: 'white',
                                     border: 'none',
                                     borderRadius: '4px',
-                                    cursor: 'pointer',
+                                    cursor: hasOpenSubtasks ? 'not-allowed' : 'pointer',
+                                    opacity: hasOpenSubtasks ? 0.45 : 1,
                                     fontWeight: '600'
                                   }}
                                 >
@@ -17658,7 +17728,8 @@ export default function Tasks() {
                             </td>
                           </tr>
                         );
-                      })}
+                        });
+                        })()}
                     </tbody>
                   </table>
                 </div>
@@ -17732,6 +17803,7 @@ export default function Tasks() {
                         return (
                           <tr 
                             key={`goal-${task.id}`}
+                            className={`trow${isCompleted ? ' trow--done' : isOverdue ? ' trow--overdue' : ''}`}
                             {...rowOrder.rowProps(task.id, visibleRows, 'goal')}
                             style={{ 
                               backgroundColor: rowBgColor,
@@ -17875,7 +17947,17 @@ export default function Tasks() {
                       </tr>
                     </thead>
                     <tbody>
-                      {rowOrder.applyOrder([...filteredTasks].sort(sortByHierarchy), 'misc').map((task, _i, visibleRows) => {
+                      {(() => {
+                        const treeRows = hideCollapsed(
+                          buildTaskTree(rowOrder.applyOrder([...filteredTasks].sort(sortByHierarchy), 'misc'), tasks),
+                          r => treeCollapse.isCollapsed(`misc:${r.id}`)
+                        );
+                        const visibleRows = treeRows.flatMap(r => (r.task ? [r.task] : []));
+                        return treeRows.map(row => {
+                        const toggle = treeCollapse.toggleFor(`misc:${row.id}`, row.childCount);
+                        if (!row.task) return <ContextRow key={`ctx-${row.id}`} depth={row.depth} name={row.name} colSpan={5} toggle={toggle} />;
+                        const task = row.task;
+                        const hasOpenSubtasks = row.openChildren > 0;
                         // IMPORTANT: Only mark as overdue if task HAS a due date AND daysOverdue > 0
                         // (tasks without due dates are already filtered out by loadMiscTasksDueToday)
                         const isOverdue = task.due_date && (task.daysOverdue || 0) > 0;
@@ -17883,6 +17965,7 @@ export default function Tasks() {
                         return (
                           <tr 
                             key={task.id}
+                            className={`trow${isOverdue ? ' trow--overdue' : ''}`}
                             {...rowOrder.rowProps(task.id, visibleRows, 'misc')}
                             style={{
                               borderBottom: '1px solid #e2e8f0',
@@ -17895,10 +17978,10 @@ export default function Tasks() {
                           >
                             <td style={{ padding: '12px 16px', border: '1px solid #e2e8f0' }}>
                               <div style={{ fontSize: '14px', fontWeight: '400', color: '#2d3748' }}>
-                                {task.name}
+                                <TreeName depth={row.depth} openChildren={row.openChildren} toggle={toggle}>{task.name}</TreeName>
                               </div>
                               {task.description && (
-                                <div style={{ fontSize: '12px', color: '#718096', marginTop: '2px' }}>
+                                <div style={{ fontSize: '12px', color: '#718096', marginTop: '2px', paddingLeft: row.depth * 20 }}>
                                   {task.description}
                                 </div>
                               )}
@@ -18033,6 +18116,10 @@ export default function Tasks() {
                                 </button>
                                 <button
                                   onClick={async () => {
+                                    if (hasOpenSubtasks) {
+                                      alert(`Cannot complete this task: ${row.openChildren} sub-task${row.openChildren === 1 ? ' is' : 's are'} still open. Complete them first.`);
+                                      return;
+                                    }
                                     try {
                                       await api.put(`/api/tasks/${task.id}`, { is_completed: true });
                                       await loadMiscTaskGroups();
@@ -18040,6 +18127,8 @@ export default function Tasks() {
                                       alert('Failed to mark task as complete');
                                     }
                                   }}
+                                  disabled={hasOpenSubtasks}
+                                  title={hasOpenSubtasks ? `Complete the ${row.openChildren} open sub-task${row.openChildren === 1 ? '' : 's'} first` : undefined}
                                   style={{
                                     padding: '6px 12px',
                                     fontSize: '12px',
@@ -18047,7 +18136,8 @@ export default function Tasks() {
                                     color: 'white',
                                     border: 'none',
                                     borderRadius: '4px',
-                                    cursor: 'pointer',
+                                    cursor: hasOpenSubtasks ? 'not-allowed' : 'pointer',
+                                    opacity: hasOpenSubtasks ? 0.45 : 1,
                                     fontWeight: '600'
                                   }}
                                 >
@@ -18057,7 +18147,8 @@ export default function Tasks() {
                             </td>
                           </tr>
                         );
-                      })}
+                        });
+                        })()}
                     </tbody>
                   </table>
                 </div>
@@ -22339,6 +22430,25 @@ export default function Tasks() {
           setShowAddMiscTaskModal(false);
           setEditingMiscTask(null);
           setSubtaskAnchorRect(null);
+          await loadMiscTaskGroups();
+        }}
+      />
+      {/* Sub-task popup opened from a Today's Only row — stays on Today unless dated later */}
+      <QuickAddSubtask
+        parentTask={todaySubtaskParent}
+        isOpen={todaySubtaskParent !== null}
+        anchorRect={todaySubtaskAnchor}
+        frequency="today"
+        defaultDueDate={formatDateForInput(new Date())}
+        onClose={() => {
+          setTodaySubtaskParent(null);
+          setTodaySubtaskAnchor(null);
+        }}
+        onSuccess={async () => {
+          setTodaySubtaskParent(null);
+          setTodaySubtaskAnchor(null);
+          const freshTasks = await loadTasks(true);
+          await loadTodaysOnlyTasks(freshTasks);
           await loadMiscTaskGroups();
         }}
       />

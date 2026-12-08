@@ -16,6 +16,18 @@
 
 ## Solutions
 
+### SOL-031 — Sub-task Hierarchy on the Today Tab and Upcoming Agenda
+| Field | Value |
+|-------|-------|
+| REQ | REQ-292, REQ-293, REQ-294 |
+| Date | 2026-12-07 |
+| Problem | Today's Only tasks had no way to split a big task into smaller steps; Project/Misc tables on the Today tab and the Upcoming agenda listed a → b → c as three unrelated top-level rows (sorted by pillar/category/name), and a parent could be marked Done with sub-tasks still open |
+| Approach | One shared `buildTaskTree(ordered, universe)` (utils/taskTree.ts): depth-first order that keeps the existing custom/hierarchy sort for siblings, adds ancestors missing from the list as read-only "context" rows, and counts open sub-tasks. `TreeName`/`ContextRow` render the indent. Today's Only gets a ➕ Sub button using QuickAddSubtask (`frequency="today"`, due date today; later date → misc). Upcoming: backend `_add_hierarchy` adds `parent_task_id`, `ancestor_names`, `open_subtask_count` per source (ids are only unique per table); frontend nests within a section and shows a breadcrumb when the parent is in another section. Done/✅ is disabled while sub-tasks are open |
+| Files | `frontend/src/utils/taskTree.ts`, `components/TaskTreeCells.tsx`, `components/QuickAddSubtask.tsx`, `pages/Tasks.tsx`, `pages/UpcomingTasks.tsx`, `backend/app/routes/upcoming_tasks.py`, `backend/tests/test_upcoming_hierarchy.py` |
+| Outcome | No migration. Goal Tasks table (Today tab) not converted — separate goal-task model. The "can't complete with open sub-tasks" rule is enforced in the UI only (backend does not block it). Follow-up (REQ-295): parents have a ▼/▶ toggle to collapse their sub-tasks; state remembered per table in localStorage (`collapsedTaskRows:*`, hook `useCollapsedRows`) |
+
+---
+
 ### SOL-030 — Compact Table Look Across Today / Upcoming / Important / Misc + Actions in Tab Bar
 | Field | Value |
 |-------|-------|

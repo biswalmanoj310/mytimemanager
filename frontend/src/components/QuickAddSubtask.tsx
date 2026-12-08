@@ -7,6 +7,7 @@
 
 import { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { api } from '../services/api';
+import { formatDateForInput } from '../utils/dateHelpers';
 import './QuickAddSubtask.css';
 
 const POPUP_GAP = 8;
@@ -27,11 +28,15 @@ interface QuickAddSubtaskProps {
   parentTask: ParentTaskLike | null;
   isOpen: boolean;
   anchorRect?: DOMRect | null;
+  /** 'today' keeps the sub-task on the Today tab (a later due date turns it into a dated misc task); default 'misc' */
+  frequency?: 'misc' | 'today';
+  /** Pre-filled due date (YYYY-MM-DD) each time the popup opens */
+  defaultDueDate?: string;
   onClose: () => void;
   onSuccess: () => void | Promise<void>;
 }
 
-export default function QuickAddSubtask({ parentTask, isOpen, anchorRect, onClose, onSuccess }: QuickAddSubtaskProps) {
+export default function QuickAddSubtask({ parentTask, isOpen, anchorRect, frequency = 'misc', defaultDueDate = '', onClose, onSuccess }: QuickAddSubtaskProps) {
   const [name, setName] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [expanded, setExpanded] = useState(false);
@@ -44,6 +49,10 @@ export default function QuickAddSubtask({ parentTask, isOpen, anchorRect, onClos
 
   const inputRef = useRef<HTMLInputElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (isOpen) setDueDate(defaultDueDate);
+  }, [isOpen, defaultDueDate]);
 
   // Auto-focus name input when popup opens
   useEffect(() => {
@@ -100,7 +109,7 @@ export default function QuickAddSubtask({ parentTask, isOpen, anchorRect, onClos
 
   const resetState = () => {
     setName('');
-    setDueDate('');
+    setDueDate(defaultDueDate);
     setExpanded(false);
     setDescription('');
     setPriority('5');
@@ -121,6 +130,9 @@ export default function QuickAddSubtask({ parentTask, isOpen, anchorRect, onClos
     setError(null);
 
     try {
+      // A "today" sub-task dated after today belongs on its due day, so it becomes a dated misc task (same rule as Quick Add)
+      const effectiveDate = dueDate || (frequency === 'today' ? formatDateForInput(new Date()) : '');
+      const effectiveFrequency = frequency === 'today' && effectiveDate > formatDateForInput(new Date()) ? 'misc' : frequency;
       const taskPayload: any = {
         name: trimmedName,
         description: description || '',
@@ -129,7 +141,7 @@ export default function QuickAddSubtask({ parentTask, isOpen, anchorRect, onClos
         category_id: parentTask.category_id || 1,
         task_type: 'time',
         allocated_minutes: 30,
-        follow_up_frequency: 'misc',
+        follow_up_frequency: effectiveFrequency,
         separately_followed: false,
         is_daily_one_time: false,
         priority: parseInt(priority, 10),
@@ -141,7 +153,7 @@ export default function QuickAddSubtask({ parentTask, isOpen, anchorRect, onClos
       const inheritedProjectId = parentTask.linked_project_id || parentTask.project_id;
       if (inheritedProjectId) taskPayload.project_id = inheritedProjectId;
 
-      if (dueDate) taskPayload.due_date = `${dueDate}T00:00:00`;
+      if (effectiveDate) taskPayload.due_date = `${effectiveDate}T00:00:00`;
 
       await api.post('/api/tasks/', taskPayload);
 
